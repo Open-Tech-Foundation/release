@@ -8,6 +8,24 @@ adheres to [Semantic Versioning](https://semver.org/). Work in progress lives un
 
 ## [Unreleased]
 
+### Changed
+
+- **Generated workflows clone SHA-256 repositories.** The workflow now pins
+  `actions/checkout@v7`. Versions before v6.0.3 always clone as SHA-1, so in a repository with
+  SHA-256 object IDs every job failed at its first step with `fatal: mismatched algorithms: client
+  sha1; server sha256`. The other actions move to their current majors too: `setup-node@v7`,
+  `upload-artifact@v7`, `download-artifact@v8`, `attest-build-provenance@v4`, `setup-deno@v2`,
+  `pnpm/action-setup@v6`. `setup-node` steps set `package-manager-cache: false`, so a release
+  workflow still builds without a dependency cache, as it did under v4. Run `release upgrade` to
+  regenerate.
+
+### Added
+
+- **`doctor` checks action versions in every workflow.** `checkout-sha256` (error) flags an
+  `actions/checkout` older than v6 in a SHA-256 repository. `outdated-action` (suggestion) flags
+  any action `release` generates that is pinned to an older major than it now emits. Every file
+  in `.github/workflows/` is checked, including workflows `upgrade` does not write.
+
 ## [0.42.0] - 2026-10-27
 
 ### Changed

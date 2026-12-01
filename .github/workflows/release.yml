@@ -1,4 +1,4 @@
-# Generated from release.toml by `release` · sha256:64933bc8e7f8e01678ead747cd2769a121f3cbdfb73b0d22da6a969e1932d3ca
+# Generated from release.toml by `release` · sha256:2028a9265665a1411f10d65cac7bae13364514caff1518dd9dc9e842b0615fdf
 name: Release
 
 on:
@@ -21,7 +21,7 @@ jobs:
       should_release: ${{ steps.check.outputs.should_release }}
       release_otf_release: ${{ steps.check.outputs.release_otf_release }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Install release
@@ -49,7 +49,7 @@ jobs:
     outputs:
       matrix: ${{ steps.set.outputs.matrix }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install release
         shell: bash
         env:
@@ -74,7 +74,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.matrix-otf-release.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install cross toolchain
         if: ${{ matrix.cross }}
         run: |
@@ -132,7 +132,7 @@ jobs:
       - name: Stage otf-release
         if: ${{ matrix.vm }}
         run: release build --package otf-release --target ${{ matrix.name }}/${{ matrix.arch }} --stage-only
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: otf-release-${{ matrix.name }}-${{ matrix.arch }}
           path: .artifacts/otf-release
@@ -142,10 +142,10 @@ jobs:
     if: needs.check-release.outputs.release_otf_release == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: .artifacts
       - name: Install release
@@ -166,7 +166,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: release github-release --package otf-release --artifacts-dir .artifacts
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: .artifacts/.flat-otf-release/*
 

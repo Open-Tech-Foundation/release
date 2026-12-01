@@ -147,6 +147,7 @@ pub fn audit(config: &ReleaseConfig, discovered: &[Discovered], root: &Path) -> 
     stale_workflow(config, root, &mut findings);
     hand_edited_workflow(root, &mut findings);
     setup_actions(config, root, &mut findings);
+    outdated_actions(root, &mut findings);
     setup_targets(config, &mut findings);
     missing_blocks(config, &released, &mut findings);
     stale_blocks(config, discovered, &mut findings);
@@ -237,6 +238,122 @@ fn hand_edited_workflow(root: &Path, out: &mut Vec<Finding>) {
             ),
         );
     }
+}
+
+/// A workflow pinning one of the actions `release` generates to an older major than it now emits.
+///
+/// Most such pins still run, so they are suggestions — with one exception. `actions/checkout`
+/// before v6 always initialises its clone as SHA-1, and in a SHA-256 repository every job then
+/// fails at the first step with `fatal: mismatched algorithms: client sha1; server sha256`. That
+/// is an error, reported separately so it is not lost among the suggestions.
+///
+/// Every workflow is scanned, not only `release.yml`: a CI workflow written by hand fails the same
+/// way, and it is the one `upgrade` will never fix.
+fn outdated_actions(root: &Path, out: &mut Vec<Finding>) {
+    let sha256 = crate::git::object_format(root).as_deref() == Some("sha256");
+    outdated_actions_in(root, sha256, out);
+}
+
+fn outdated_actions_in(root: &Path, sha256: bool, out: &mut Vec<Finding>) {
+    let dir = root.join(".github/workflows");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    let mut files: Vec<_> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| matches!(p.extension().and_then(|e| e.to_str()), Some("yml" | "yaml")))
+        .collect();
+    files.sort();
+
+    for path in files {
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let name = rel(root, &path);
+        // A stamped workflow is the generator's, and regenerating it is the whole fix.
+        let fix_by_upgrade = crate::stamp::provenance(&text) != crate::stamp::Provenance::Unstamped;
+
+        let mut old_checkout: Vec<String> = Vec::new();
+        let mut outdated: Vec<String> = Vec::new();
+        for uses in text.lines().filter_map(uses_value) {
+            let Some((repo, major)) = crate::actions::parse_pin(uses) else {
+                continue;
+            };
+            let current = crate::actions::ALL
+                .iter()
+                .find(|a| a.repo == repo)
+                .map(|a| a.major);
+            let Some(current) = current else {
+                continue;
+            };
+            if major >= current {
+                continue;
+            }
+            let line = format!("`{uses}` (now `@v{current}`)");
+            let list = if repo == crate::actions::CHECKOUT.repo
+                && major < crate::actions::CHECKOUT_SHA256_FROM
+                && sha256
+            {
+                &mut old_checkout
+            } else {
+                &mut outdated
+            };
+            if !list.contains(&line) {
+                list.push(line);
+            }
+        }
+
+        let fix = |pins: &[String]| {
+            if fix_by_upgrade {
+                "run `release upgrade` and commit the regenerated workflow".to_string()
+            } else {
+                format!("in `{name}`, change {}", pins.join(", "))
+            }
+        };
+
+        if !old_checkout.is_empty() {
+            out.push(
+                Finding::new(
+                    Severity::Error,
+                    "checkout-sha256",
+                    format!(
+                        "`{name}` checks out with {}, which clones as SHA-1. This repository uses \
+                         SHA-256 object IDs, so every job fails at its first step with `fatal: \
+                         mismatched algorithms: client sha1; server sha256`. actions/checkout \
+                         supports SHA-256 from v6.0.3.",
+                        old_checkout.join(", ")
+                    ),
+                )
+                .fix(fix(&old_checkout)),
+            );
+        }
+        if !outdated.is_empty() {
+            out.push(
+                Finding::new(
+                    Severity::Suggestion,
+                    "outdated-action",
+                    format!(
+                        "`{name}` pins {} — older than what `release` generates. These still run, \
+                         but miss runtime and security updates; actions/checkout before v6 also \
+                         cannot clone a SHA-256 repository.",
+                        outdated.join(", ")
+                    ),
+                )
+                .fix(fix(&outdated)),
+            );
+        }
+    }
+}
+
+/// The value of a `uses:` key on a workflow line — `- uses: x@v1`, `uses: "x@v1"  # pin` — or
+/// `None` for any other line.
+fn uses_value(line: &str) -> Option<&str> {
+    let line = line.trim_start();
+    let line = line.strip_prefix("- ").unwrap_or(line).trim_start();
+    let value = line.strip_prefix("uses:")?;
+    let value = value.split(" #").next().unwrap_or(value).trim();
+    let value = value.trim_matches(|c| c == '"' || c == '\'');
+    (!value.is_empty()).then_some(value)
 }
 
 /// A `setup` step pointing at a local composite action that is not in the repo.
@@ -1504,6 +1621,102 @@ mod tests {
 
         let text = std::fs::read_to_string(tmp.path().join("release.toml")).unwrap();
         assert!(!text.contains("[setup]"), "{text}");
+    }
+
+    fn workflow(root: &Path, name: &str, text: &str) {
+        let dir = root.join(".github/workflows");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+
+    const OLD_CI: &str = "jobs:\n  test:\n    steps:\n      - uses: actions/checkout@v4\n      \
+                          - uses: \"actions/setup-node@v4.1.0\"  # pinned\n      - uses: \
+                          dtolnay/rust-toolchain@stable\n      - uses: \
+                          actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683\n";
+
+    /// actions/checkout before v6 clones as SHA-1, so in a SHA-256 repository every job dies at
+    /// its first step with "mismatched algorithms". The workflow is on disk; the failure need not
+    /// wait for CI.
+    #[test]
+    fn an_old_checkout_in_a_sha256_repo_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        workflow(tmp.path(), "ci.yml", OLD_CI);
+
+        let mut out = Vec::new();
+        outdated_actions_in(tmp.path(), true, &mut out);
+
+        let error = out
+            .iter()
+            .find(|f| f.code == "checkout-sha256")
+            .expect("old checkout in a SHA-256 repo is reported");
+        assert_eq!(error.severity, Severity::Error);
+        assert!(error.message.contains("`actions/checkout@v4`"), "{error:?}");
+        assert!(
+            error.message.contains(".github/workflows/ci.yml"),
+            "{error:?}"
+        );
+        assert!(error.fix.as_deref().unwrap().contains("@v7"), "{error:?}");
+
+        // The other outdated pin is still mentioned, as a suggestion of its own.
+        let suggestion = out.iter().find(|f| f.code == "outdated-action").unwrap();
+        assert_eq!(suggestion.severity, Severity::Suggestion);
+        assert!(suggestion.message.contains("actions/setup-node@v4.1.0"));
+        assert!(
+            !suggestion.message.contains("`actions/checkout@v4`"),
+            "{suggestion:?}"
+        );
+    }
+
+    /// In a SHA-1 repository an old checkout still works, so it is only a suggestion — and branch
+    /// or commit-SHA pins carry no version to compare and are left alone.
+    #[test]
+    fn an_old_checkout_in_a_sha1_repo_is_a_suggestion() {
+        let tmp = tempfile::tempdir().unwrap();
+        workflow(tmp.path(), "ci.yml", OLD_CI);
+
+        let mut out = Vec::new();
+        outdated_actions_in(tmp.path(), false, &mut out);
+
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].code, "outdated-action");
+        assert_eq!(out[0].severity, Severity::Suggestion);
+        assert!(out[0].message.contains("`actions/checkout@v4` (now `@v7`)"));
+        assert!(!out[0].message.contains("rust-toolchain"));
+        assert!(!out[0].message.contains("11bd7190"));
+        assert!(out[0]
+            .fix
+            .as_deref()
+            .unwrap()
+            .starts_with("in `.github/workflows/ci.yml`"));
+    }
+
+    /// A generated workflow is fixed by regenerating it, not by hand.
+    #[test]
+    fn a_stamped_workflow_is_fixed_by_upgrade() {
+        let tmp = tempfile::tempdir().unwrap();
+        workflow(tmp.path(), "release.yml", &crate::stamp::stamp(OLD_CI));
+
+        let mut out = Vec::new();
+        outdated_actions_in(tmp.path(), true, &mut out);
+
+        assert!(!out.is_empty());
+        for finding in &out {
+            assert!(finding.fix.as_deref().unwrap().contains("release upgrade"));
+        }
+    }
+
+    #[test]
+    fn current_pins_are_not_reported() {
+        let tmp = tempfile::tempdir().unwrap();
+        let current: String = crate::actions::ALL
+            .iter()
+            .map(|a| format!("      - uses: {}\n", a.uses()))
+            .collect();
+        workflow(tmp.path(), "release.yaml", &current);
+
+        let mut out = Vec::new();
+        outdated_actions_in(tmp.path(), true, &mut out);
+        assert!(out.is_empty(), "{out:?}");
     }
 
     /// `uses: ./…` is resolved against the checkout, so a path that is not in the repo fails the

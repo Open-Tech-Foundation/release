@@ -18,8 +18,8 @@ uses = "./.github/actions/setup-esdev"
 ```
 
 ```yaml
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       - uses: ./.github/actions/setup-tsr      # ← [[setup]] #1

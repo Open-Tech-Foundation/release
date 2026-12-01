@@ -152,7 +152,7 @@ mod tests {
         .unwrap();
         orchestrate(tmp.path(), &UpgradeOptions { force: true }).unwrap();
         let yaml = fs::read_to_string(tmp.path().join(".github/workflows/release.yml")).unwrap();
-        assert!(yaml.contains("- uses: pnpm/action-setup@v4\n      - uses: actions/setup-node@v4"));
+        assert!(yaml.contains("- uses: pnpm/action-setup@v6\n      - uses: actions/setup-node@v7"));
         assert!(!yaml.contains("version: latest"));
         assert!(yaml.contains("run: release publish"));
 

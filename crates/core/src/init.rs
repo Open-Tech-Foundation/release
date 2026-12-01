@@ -18,6 +18,7 @@ use std::process::Command;
 use anyhow::{bail, Context, Result};
 use inquire::{Confirm, MultiSelect, Select, Text};
 
+use crate::actions;
 use crate::adapter::{Adapter, Pkg};
 use crate::config::{
     default_ignore_paths, ArchiveFormat, ChangelogScope, ChangelogStrategy, Discovery, Ecosystem,
@@ -119,37 +120,37 @@ impl NpmTool {
     fn setup_node(self, s: &mut String, registry: bool, pnpm: Option<&PnpmSetup>) {
         match self {
             Self::Bun => {
-                s.push_str("      - uses: oven-sh/setup-bun@v2\n");
+                s.push_str(&format!("      - uses: {}\n", actions::SETUP_BUN.uses()));
                 if registry {
-                    s.push_str("      - uses: actions/setup-node@v4\n");
+                    s.push_str(&format!("      - uses: {}\n", actions::SETUP_NODE.uses()));
                     s.push_str(
-                        "        with:\n          node-version: 24\n          registry-url: https://registry.npmjs.org\n",
+                        "        with:\n          node-version: 24\n          package-manager-cache: false\n          registry-url: https://registry.npmjs.org\n",
                     );
                 }
             }
             Self::Pnpm => {
-                s.push_str("      - uses: pnpm/action-setup@v4\n");
+                s.push_str(&format!("      - uses: {}\n", actions::PNPM_SETUP.uses()));
                 if let Some(setup) = pnpm {
                     setup.push_inputs(s);
                 } else {
                     s.push_str("        with:\n          version: latest\n");
                 }
-                s.push_str("      - uses: actions/setup-node@v4\n");
-                s.push_str("        with:\n          node-version: 24\n");
+                s.push_str(&format!("      - uses: {}\n", actions::SETUP_NODE.uses()));
+                s.push_str("        with:\n          node-version: 24\n          package-manager-cache: false\n");
                 if registry {
                     s.push_str("          registry-url: https://registry.npmjs.org\n");
                 }
             }
             Self::Yarn => {
-                s.push_str("      - uses: actions/setup-node@v4\n");
-                s.push_str("        with:\n          node-version: 24\n");
+                s.push_str(&format!("      - uses: {}\n", actions::SETUP_NODE.uses()));
+                s.push_str("        with:\n          node-version: 24\n          package-manager-cache: false\n");
                 if registry {
                     s.push_str("          registry-url: https://registry.npmjs.org\n");
                 }
             }
             Self::Npm => {
-                s.push_str("      - uses: actions/setup-node@v4\n");
-                s.push_str("        with:\n          node-version: 24\n");
+                s.push_str(&format!("      - uses: {}\n", actions::SETUP_NODE.uses()));
+                s.push_str("        with:\n          node-version: 24\n          package-manager-cache: false\n");
                 if registry {
                     s.push_str("          registry-url: https://registry.npmjs.org\n");
                 }
@@ -1067,7 +1068,7 @@ fn render_check_release_job(s: &mut String, config: &ReleaseConfig) {
     s.push_str("    steps:\n");
     // `fetch-depth: 0` so release tags are present locally for `release check` to compare
     // against — a shallow checkout carries no tags.
-    s.push_str("      - uses: actions/checkout@v4\n");
+    s.push_str(&format!("      - uses: {}\n", actions::CHECKOUT.uses()));
     s.push_str("        with:\n");
     s.push_str("          fetch-depth: 0\n");
     push_install_otf_release(s, &pin);
@@ -1127,7 +1128,7 @@ fn render_snapshot_workflow_with_npm_tool(config: &ReleaseConfig, npm_tool: NpmT
     s.push_str("      contents: write\n");
     s.push_str("      id-token: write\n");
     s.push_str("    steps:\n");
-    s.push_str("      - uses: actions/checkout@v4\n");
+    s.push_str(&format!("      - uses: {}\n", actions::CHECKOUT.uses()));
     s.push_str("        with:\n");
     s.push_str("          fetch-depth: 0\n");
 
@@ -1558,7 +1559,10 @@ fn render_vm_build_step(s: &mut String, entry: &PackageEntry, os: &str, rust: bo
     s.push_str(&format!(
         "        if: ${{{{ matrix.vm && matrix.name == '{os}' }}}}\n"
     ));
-    s.push_str(&format!("        uses: vmactions/{os}-vm@v1\n"));
+    s.push_str(&format!(
+        "        uses: vmactions/{os}-vm@v{}\n",
+        actions::VM_MAJOR
+    ));
     push_build_env(s, entry);
     s.push_str("        with:\n");
     s.push_str("          arch: ${{ matrix.arch }}\n");
@@ -1609,7 +1613,7 @@ fn render_matrix_build_jobs(
     s.push_str("    runs-on: ubuntu-latest\n");
     s.push_str("    outputs:\n      matrix: ${{ steps.set.outputs.matrix }}\n");
     s.push_str("    steps:\n");
-    s.push_str("      - uses: actions/checkout@v4\n");
+    s.push_str(&format!("      - uses: {}\n", actions::CHECKOUT.uses()));
     push_install_otf_release(s, pin);
     render_package_setup(s, config, entry, None, false, &[JobKind::Matrix]);
     s.push_str("      - id: set\n");
@@ -1630,7 +1634,7 @@ fn render_matrix_build_jobs(
         "      matrix: ${{{{ fromJSON(needs.{matrix_job}.outputs.matrix) }}}}\n"
     ));
     s.push_str("    steps:\n");
-    s.push_str("      - uses: actions/checkout@v4\n");
+    s.push_str(&format!("      - uses: {}\n", actions::CHECKOUT.uses()));
 
     // VM targets build natively inside a guest OS, so every host-side toolchain step below is
     // gated off for them — the guest brings its own compiler.
@@ -1686,7 +1690,10 @@ fn render_matrix_build_jobs(
             "        run: release build --package {name} --target ${{{{ matrix.name }}}}/${{{{ matrix.arch }}}} --stage-only\n"
         ));
     }
-    s.push_str("      - uses: actions/upload-artifact@v4\n");
+    s.push_str(&format!(
+        "      - uses: {}\n",
+        actions::UPLOAD_ARTIFACT.uses()
+    ));
     s.push_str("        with:\n");
     s.push_str(&format!(
         "          name: {art_slug}-${{{{ matrix.name }}}}-${{{{ matrix.arch }}}}\n"
@@ -1712,7 +1719,7 @@ fn render_single_build_job(
     ));
     s.push_str("    runs-on: ubuntu-latest\n");
     s.push_str("    steps:\n");
-    s.push_str("      - uses: actions/checkout@v4\n");
+    s.push_str(&format!("      - uses: {}\n", actions::CHECKOUT.uses()));
     match entry.adapter {
         Ecosystem::Cargo => {
             s.push_str("      - uses: dtolnay/rust-toolchain@stable\n");
@@ -1722,7 +1729,7 @@ fn render_single_build_job(
             npm.push_install(s, Some(entry));
         }
         Ecosystem::Jsr => {
-            s.push_str("      - uses: denoland/setup-deno@v1\n");
+            s.push_str(&format!("      - uses: {}\n", actions::SETUP_DENO.uses()));
         }
         // Generic is language-agnostic: no toolchain is assumed — the command sets up its own.
         Ecosystem::Generic => {}
@@ -1731,7 +1738,10 @@ fn render_single_build_job(
     s.push_str(&format!("      - name: Build {}\n", entry.name));
     s.push_str(&format!("        run: {}\n", entry.command));
     push_build_env(s, entry);
-    s.push_str("      - uses: actions/upload-artifact@v4\n");
+    s.push_str(&format!(
+        "      - uses: {}\n",
+        actions::UPLOAD_ARTIFACT.uses()
+    ));
     s.push_str("        with:\n");
     s.push_str(&format!("          name: {art_slug}\n"));
     s.push_str(&format!("          path: {}\n", entry.artifacts));
@@ -1750,7 +1760,10 @@ fn download_artifacts(s: &mut String, needs: &[String]) -> bool {
     if needs.is_empty() {
         return false;
     }
-    s.push_str("      - uses: actions/download-artifact@v4\n");
+    s.push_str(&format!(
+        "      - uses: {}\n",
+        actions::DOWNLOAD_ARTIFACT.uses()
+    ));
     s.push_str("        with:\n          path: .artifacts\n");
     true
 }
@@ -1814,7 +1827,10 @@ fn render_publish_job(
     }
     s.push_str("    runs-on: ubuntu-latest\n");
     s.push_str("    steps:\n");
-    s.push_str("      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n");
+    s.push_str(&format!(
+        "      - uses: {}\n        with:\n          fetch-depth: 0\n",
+        actions::CHECKOUT.uses()
+    ));
     if npm_enabled {
         npm.setup_node(s, true, None);
     }
@@ -1822,7 +1838,7 @@ fn render_publish_job(
         s.push_str("      - uses: dtolnay/rust-toolchain@stable\n");
     }
     if jsr {
-        s.push_str("      - uses: denoland/setup-deno@v1\n");
+        s.push_str(&format!("      - uses: {}\n", actions::SETUP_DENO.uses()));
     }
     if generic {
         s.push_str("      # edit me: set up the toolchain your generic publish command needs\n");
@@ -2077,11 +2093,14 @@ fn render_package_publish_job(
     ));
     s.push_str("    runs-on: ubuntu-latest\n");
     s.push_str("    steps:\n");
-    s.push_str("      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n");
+    s.push_str(&format!(
+        "      - uses: {}\n        with:\n          fetch-depth: 0\n",
+        actions::CHECKOUT.uses()
+    ));
     match entry.adapter {
         Ecosystem::Npm => npm.setup_node(s, true, Some(entry)),
         Ecosystem::Cargo => s.push_str("      - uses: dtolnay/rust-toolchain@stable\n"),
-        Ecosystem::Jsr => s.push_str("      - uses: denoland/setup-deno@v1\n"),
+        Ecosystem::Jsr => s.push_str(&format!("      - uses: {}\n", actions::SETUP_DENO.uses())),
         Ecosystem::Generic => {}
     }
     if inline {
@@ -2105,7 +2124,10 @@ fn render_package_publish_job(
         }
         push_build_env(s, entry);
     } else {
-        s.push_str("      - uses: actions/download-artifact@v4\n");
+        s.push_str(&format!(
+            "      - uses: {}\n",
+            actions::DOWNLOAD_ARTIFACT.uses()
+        ));
         s.push_str("        with:\n");
         if entry.matrix {
             s.push_str(&format!("          pattern: {slug}-*\n"));
@@ -2164,7 +2186,10 @@ fn render_github_release(
     s.push_str("    runs-on: ubuntu-latest\n");
     s.push_str("    steps:\n");
     // `fetch-depth: 0` so the previous release tags are present for semantic-commit notes.
-    s.push_str("      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n");
+    s.push_str(&format!(
+        "      - uses: {}\n        with:\n          fetch-depth: 0\n",
+        actions::CHECKOUT.uses()
+    ));
     let staged = download_artifacts(s, needs);
     push_install_otf_release(s, pin);
     render_package_setup(s, config, entry, None, false, &[JobKind::GithubRelease]);
@@ -2188,7 +2213,10 @@ fn render_github_release(
     // GitHub's store, not on the release, so the order does not affect what consumers verify.
     if staged && entry.attest {
         s.push_str("      - name: Attest build provenance\n");
-        s.push_str("        uses: actions/attest-build-provenance@v2\n");
+        s.push_str(&format!(
+            "        uses: {}\n",
+            actions::ATTEST_BUILD_PROVENANCE.uses()
+        ));
         s.push_str("        with:\n");
         s.push_str(&format!(
             "          subject-path: .artifacts/{}/*\n",
@@ -3761,7 +3789,7 @@ pub(crate) mod tests {
         );
         assert!(!out.contains("id-token: write"), "{out}");
         assert!(out.contains("  publish:\n"));
-        assert!(out.contains("      - uses: actions/setup-node@v4\n"));
+        assert!(out.contains("      - uses: actions/setup-node@v7\n"));
         assert!(out.contains("          node-version: 24\n"));
         // The gate delegates to the binary — no hand-rolled inline version reads in the YAML.
         assert!(out.contains("should_release=$(release check)"));
@@ -3962,11 +3990,11 @@ pub(crate) mod tests {
         assert!(out.contains("permissions:\n  contents: write  # create tags and GitHub Releases\n  id-token: write\n"));
         // Check package-specific publish job for jsr-with-build
         assert!(out.contains("  publish-jsr-with-build:\n"));
-        assert!(out.contains("      - uses: denoland/setup-deno@v1\n"));
+        assert!(out.contains("      - uses: denoland/setup-deno@v2\n"));
         assert!(out.contains("        run: release publish --package jsr-with-build\n"));
         // Check catch-all publish job for jsr-no-build
         assert!(out.contains("  publish:\n"));
-        assert!(out.contains("      - uses: denoland/setup-deno@v1\n"));
+        assert!(out.contains("      - uses: denoland/setup-deno@v2\n"));
         assert!(out.contains("        run: release publish --exclude-package jsr-with-build\n"));
         assert!(out.contains("          JSR_TOKEN: ${{ secrets.JSR_TOKEN }}\n"));
     }
@@ -3998,7 +4026,7 @@ pub(crate) mod tests {
         let out = render_workflow_for_root(&config, tmp.path());
 
         assert!(out.contains("      - uses: oven-sh/setup-bun@v2\n"));
-        assert!(out.contains("      - uses: actions/setup-node@v4\n"));
+        assert!(out.contains("      - uses: actions/setup-node@v7\n"));
         assert!(out.contains("          registry-url: https://registry.npmjs.org\n"));
         assert!(out.contains("      - run: bun install --frozen-lockfile\n"));
         assert!(!out.contains("      - run: npm ci\n"));
@@ -4039,7 +4067,7 @@ pub(crate) mod tests {
         .unwrap();
         let out = render_workflow_for_root(&config, tmp.path());
         assert!(
-            out.contains("- uses: pnpm/action-setup@v4\n      - uses: actions/setup-node@v4"),
+            out.contains("- uses: pnpm/action-setup@v6\n      - uses: actions/setup-node@v7"),
             "{out}"
         );
         assert!(!out.contains("version: latest"));
@@ -4148,14 +4176,14 @@ pub(crate) mod tests {
         };
 
         let pnpm = render_workflow_with_npm_tool(&config, NpmTool::Pnpm);
-        assert!(pnpm.contains("      - uses: pnpm/action-setup@v4\n"));
-        assert!(pnpm.contains("      - uses: actions/setup-node@v4\n"));
+        assert!(pnpm.contains("      - uses: pnpm/action-setup@v6\n"));
+        assert!(pnpm.contains("      - uses: actions/setup-node@v7\n"));
         assert!(pnpm.contains("          registry-url: https://registry.npmjs.org\n"));
         assert!(pnpm.contains("      - run: pnpm install --frozen-lockfile\n"));
         assert!(!pnpm.contains("corepack"));
 
         let yarn = render_workflow_with_npm_tool(&config, NpmTool::Yarn);
-        assert!(yarn.contains("      - uses: actions/setup-node@v4\n"));
+        assert!(yarn.contains("      - uses: actions/setup-node@v7\n"));
         assert!(yarn.contains("          registry-url: https://registry.npmjs.org\n"));
         assert!(yarn.contains("      - run: yarn install --immutable\n"));
         assert!(!yarn.contains("corepack"));
@@ -4471,7 +4499,7 @@ pub(crate) mod tests {
         );
         assert!(out.contains("      - uses: dtolnay/rust-toolchain@stable\n"));
         assert!(out.contains("          targets: ${{ matrix.triple }}\n"));
-        assert!(out.contains("      - uses: actions/setup-node@v4\n"));
+        assert!(out.contains("      - uses: actions/setup-node@v7\n"));
         assert!(out.contains("        if: runner.os != 'Windows'\n"));
         assert!(out.contains(&format!(
             "        run: curl -fsSL {} | bash\n",
@@ -4686,7 +4714,7 @@ pub(crate) mod tests {
         assert!(out.contains("        run: npm run build\n"));
         // The inline npm publish reads no staged artifacts (no `--artifacts-dir`).
         assert!(out.contains("        run: release publish --package docs-site\n"));
-        assert!(out.contains("      - uses: actions/setup-node@v4\n"));
+        assert!(out.contains("      - uses: actions/setup-node@v7\n"));
         assert!(out.contains("      - name: Install release\n"));
     }
 
@@ -4769,7 +4797,7 @@ pub(crate) mod tests {
 
         assert!(out.contains("  id-token: write\n"));
         assert!(out.contains("  attestations: write"));
-        assert!(out.contains("        uses: actions/attest-build-provenance@v2\n"));
+        assert!(out.contains("        uses: actions/attest-build-provenance@v4\n"));
         // The subject path must be the directory `github-release` actually writes assets to —
         // a stale glob would sign nothing while the job still reports success.
         let expected = format!(
