@@ -25,6 +25,9 @@ adheres to [Semantic Versioning](https://semver.org/). Work in progress lives un
   `actions/checkout` older than v6 in a SHA-256 repository. `outdated-action` (suggestion) flags
   any action `release` generates that is pinned to an older major than it now emits. Every file
   in `.github/workflows/` is checked, including workflows `upgrade` does not write.
+- **`doctor` lists packages that publish with no build step.** `publish-without-build` (info)
+  names released packages with no detected build script and no `command`, so a package expected
+  to ship compiled output is easy to spot.
 
 ## [0.42.0] - 2026-10-27
 

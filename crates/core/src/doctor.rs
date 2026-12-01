@@ -699,6 +699,32 @@ fn stale_blocks(config: &ReleaseConfig, discovered: &[Discovered], out: &mut Vec
 /// The npm trap: a package whose manifest declares a build, configured with none. `npm publish`
 /// then packs whatever is on disk — for a package whose `files` points at `dist/`, nothing.
 fn unbuilt_publishes(config: &ReleaseConfig, released: &[&Discovered], out: &mut Vec<Finding>) {
+    // Packages that publish straight from source: no build script was detected and no block
+    // configures one. Usually deliberate (a crate, a JSR module, plain JS), so it is a fact, not a
+    // fault — but a package expected to ship compiled output shows up here first.
+    let mut unbuilt: Vec<&str> = released
+        .iter()
+        .filter(|d| d.build_command.is_none())
+        .filter(|d| match config.package(&d.pkg.name) {
+            Some(entry) => !entry.is_build_only() && entry.command.trim().is_empty(),
+            None => true,
+        })
+        .map(|d| d.pkg.name.as_str())
+        .collect();
+    unbuilt.sort();
+    unbuilt.dedup();
+    if !unbuilt.is_empty() {
+        out.push(Finding::new(
+            Severity::Info,
+            "publish-without-build",
+            format!(
+                "{} package(s) publish as-is, with no build step: {}.",
+                unbuilt.len(),
+                unbuilt.join(", ")
+            ),
+        ));
+    }
+
     for d in released {
         let Some(command) = &d.build_command else {
             continue;
@@ -2026,6 +2052,17 @@ mod tests {
             unbuilt.fix.as_deref(),
             Some("set `command = \"npm run build\"` in its `[[package]]` block")
         );
+
+        // A package with no build script at all is reported as a fact, not an error; the one
+        // that needs building is already an error and is not repeated here.
+        let as_is = report
+            .findings
+            .iter()
+            .find(|f| f.code == "publish-without-build")
+            .expect("source-only packages are listed");
+        assert_eq!(as_is.severity, Severity::Info);
+        assert!(as_is.message.contains("@x/types"), "{as_is:?}");
+        assert!(!as_is.message.contains("@x/driver"), "{as_is:?}");
     }
 
     #[test]
