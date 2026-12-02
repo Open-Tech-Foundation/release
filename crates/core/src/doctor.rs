@@ -147,7 +147,7 @@ pub fn audit(config: &ReleaseConfig, discovered: &[Discovered], root: &Path) -> 
     stale_workflow(config, root, &mut findings);
     hand_edited_workflow(root, &mut findings);
     setup_actions(config, root, &mut findings);
-    outdated_actions(root, &mut findings);
+    outdated_actions(config, root, &mut findings);
     setup_targets(config, &mut findings);
     missing_blocks(config, &released, &mut findings);
     stale_blocks(config, discovered, &mut findings);
@@ -249,12 +249,19 @@ fn hand_edited_workflow(root: &Path, out: &mut Vec<Finding>) {
 ///
 /// Every workflow is scanned, not only `release.yml`: a CI workflow written by hand fails the same
 /// way, and it is the one `upgrade` will never fix.
-fn outdated_actions(root: &Path, out: &mut Vec<Finding>) {
+fn outdated_actions(config: &ReleaseConfig, root: &Path, out: &mut Vec<Finding>) {
     let sha256 = crate::git::object_format(root).as_deref() == Some("sha256");
-    outdated_actions_in(root, sha256, out);
+    // A `[[setup]]` step's `uses` is copied verbatim into the generated workflow, so an old pin
+    // written there survives `upgrade`: its fix is in release.toml.
+    let configured: Vec<&str> = std::iter::once(&config.setup)
+        .chain(config.packages.iter().filter_map(|p| p.setup.as_ref()))
+        .flat_map(|setup| setup.steps())
+        .filter_map(|step| step.uses.as_deref())
+        .collect();
+    outdated_actions_in(root, sha256, &configured, out);
 }
 
-fn outdated_actions_in(root: &Path, sha256: bool, out: &mut Vec<Finding>) {
+fn outdated_actions_in(root: &Path, sha256: bool, configured: &[&str], out: &mut Vec<Finding>) {
     let dir = root.join(".github/workflows");
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return;
@@ -275,6 +282,7 @@ fn outdated_actions_in(root: &Path, sha256: bool, out: &mut Vec<Finding>) {
 
         let mut old_checkout: Vec<String> = Vec::new();
         let mut outdated: Vec<String> = Vec::new();
+        let mut from_config: Vec<String> = Vec::new();
         for uses in text.lines().filter_map(uses_value) {
             let Some((repo, major)) = crate::actions::parse_pin(uses) else {
                 continue;
@@ -298,13 +306,27 @@ fn outdated_actions_in(root: &Path, sha256: bool, out: &mut Vec<Finding>) {
             } else {
                 &mut outdated
             };
+            if configured.contains(&uses) && !from_config.contains(&line) {
+                from_config.push(line.clone());
+            }
             if !list.contains(&line) {
                 list.push(line);
             }
         }
 
         let fix = |pins: &[String]| {
-            if fix_by_upgrade {
+            let in_config: Vec<&str> = pins
+                .iter()
+                .filter(|p| from_config.contains(p))
+                .map(String::as_str)
+                .collect();
+            if fix_by_upgrade && !in_config.is_empty() {
+                format!(
+                    "in release.toml, change {}; then run `release upgrade` and commit the \
+                     regenerated workflow",
+                    in_config.join(", ")
+                )
+            } else if fix_by_upgrade {
                 "run `release upgrade` and commit the regenerated workflow".to_string()
             } else {
                 format!("in `{name}`, change {}", pins.join(", "))
@@ -1669,7 +1691,7 @@ mod tests {
         workflow(tmp.path(), "ci.yml", OLD_CI);
 
         let mut out = Vec::new();
-        outdated_actions_in(tmp.path(), true, &mut out);
+        outdated_actions_in(tmp.path(), true, &[], &mut out);
 
         let error = out
             .iter()
@@ -1701,7 +1723,7 @@ mod tests {
         workflow(tmp.path(), "ci.yml", OLD_CI);
 
         let mut out = Vec::new();
-        outdated_actions_in(tmp.path(), false, &mut out);
+        outdated_actions_in(tmp.path(), false, &[], &mut out);
 
         assert_eq!(out.len(), 1, "{out:?}");
         assert_eq!(out[0].code, "outdated-action");
@@ -1723,12 +1745,32 @@ mod tests {
         workflow(tmp.path(), "release.yml", &crate::stamp::stamp(OLD_CI));
 
         let mut out = Vec::new();
-        outdated_actions_in(tmp.path(), true, &mut out);
+        outdated_actions_in(tmp.path(), true, &[], &mut out);
 
         assert!(!out.is_empty());
         for finding in &out {
             assert!(finding.fix.as_deref().unwrap().contains("release upgrade"));
         }
+    }
+
+    /// A pin written in a `[[setup]]` step is copied into the workflow as-is, so `upgrade` alone
+    /// would regenerate the same old pin. The fix has to name release.toml.
+    #[test]
+    fn a_pin_from_release_toml_is_fixed_there() {
+        let tmp = tempfile::tempdir().unwrap();
+        let body = "      - uses: actions/checkout@v4\n      - uses: actions/setup-node@v4\n";
+        workflow(tmp.path(), "release.yml", &crate::stamp::stamp(body));
+
+        let mut out = Vec::new();
+        outdated_actions_in(tmp.path(), false, &["actions/setup-node@v4"], &mut out);
+
+        let fix = out[0].fix.as_deref().unwrap();
+        assert!(
+            fix.starts_with("in release.toml, change `actions/setup-node@v4`"),
+            "{fix}"
+        );
+        assert!(!fix.contains("checkout"), "{fix}");
+        assert!(fix.contains("release upgrade"), "{fix}");
     }
 
     #[test]
@@ -1741,7 +1783,7 @@ mod tests {
         workflow(tmp.path(), "release.yaml", &current);
 
         let mut out = Vec::new();
-        outdated_actions_in(tmp.path(), true, &mut out);
+        outdated_actions_in(tmp.path(), true, &[], &mut out);
         assert!(out.is_empty(), "{out:?}");
     }
 
