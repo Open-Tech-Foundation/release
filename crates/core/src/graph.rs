@@ -56,6 +56,10 @@ impl<'a> Graph<'a> {
     }
 
     /// Dependencies before dependents. Errors on cycles, naming the packages involved.
+    ///
+    /// Dev-dependency edges are not followed, as in [`Self::cascade`]: they never ship, so they
+    /// cannot constrain publish order, and a dev-only cycle — a crate whose tests use a test-support
+    /// crate that itself depends on the crate — is legal in every ecosystem we publish to.
     pub fn topo_order(&self) -> Result<Vec<&'a Pkg>> {
         let n = self.packages.len();
 
@@ -63,6 +67,9 @@ impl<'a> Graph<'a> {
         let mut deps_of: Vec<HashSet<usize>> = vec![HashSet::new(); n];
         for (i, p) in self.packages.iter().enumerate() {
             for dep in &p.internal_deps {
+                if dep.kind == DepKind::DevDep {
+                    continue;
+                }
                 if let Some(&j) = self.by_name.get(&dep.name) {
                     if j != i {
                         deps_of[i].insert(j);
@@ -267,6 +274,47 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("cycle"), "got: {msg}");
         assert!(msg.contains('a') && msg.contains('b'), "got: {msg}");
+    }
+
+    #[test]
+    fn topo_order_ignores_dev_only_cycles() {
+        // The shape of a Rust workspace with a test-support crate: `scene`'s tests use `testing`,
+        // which depends on `raster`, which depends on `scene`; `raster`'s tests use `testing` too.
+        let pkgs = vec![
+            pkg("geom", true, &[]),
+            pkg(
+                "scene",
+                true,
+                &[("geom", DepKind::Dep), ("testing", DepKind::DevDep)],
+            ),
+            pkg(
+                "raster",
+                true,
+                &[("scene", DepKind::Dep), ("testing", DepKind::DevDep)],
+            ),
+            pkg("testing", false, &[("raster", DepKind::Dep)]),
+        ];
+        let order = Graph::build(&pkgs).unwrap().topo_order().unwrap();
+        assert_eq!(order.len(), 4);
+        assert!(pos(&order, "geom") < pos(&order, "scene"));
+        assert!(pos(&order, "scene") < pos(&order, "raster"));
+        assert!(pos(&order, "raster") < pos(&order, "testing"));
+    }
+
+    #[test]
+    fn topo_order_still_errors_on_a_cycle_through_a_real_dependency() {
+        // A dev edge closing the loop does not hide a cycle made of real edges.
+        let pkgs = vec![
+            pkg("a", true, &[("b", DepKind::Dep), ("c", DepKind::DevDep)]),
+            pkg("b", true, &[("a", DepKind::PeerDep)]),
+            pkg("c", true, &[]),
+        ];
+        let msg = Graph::build(&pkgs)
+            .unwrap()
+            .topo_order()
+            .unwrap_err()
+            .to_string();
+        assert!(msg.ends_with("cycle among: a, b"), "got: {msg}");
     }
 
     #[test]
