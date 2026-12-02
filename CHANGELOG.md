@@ -8,6 +8,8 @@ adheres to [Semantic Versioning](https://semver.org/). Work in progress lives un
 
 ## [Unreleased]
 
+## [0.43.0] - 2026-12-02
+
 ### Changed
 
 - **Generated workflows clone SHA-256 repositories.** The workflow now pins
