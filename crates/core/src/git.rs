@@ -63,6 +63,14 @@ impl GitRepo {
     }
 }
 
+/// The repository's object format — `sha1` or `sha256` — or `None` outside a git repository.
+pub fn object_format(root: &Path) -> Option<String> {
+    run_git(root, &["rev-parse", "--show-object-format"])
+        .ok()
+        .map(|out| out.trim().to_string())
+        .filter(|format| !format.is_empty())
+}
+
 pub fn short_hash(root: &Path) -> Result<String> {
     let out = run_git(root, &["rev-parse", "--short", "HEAD"])?;
     Ok(out.trim().to_string())

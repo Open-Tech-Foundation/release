@@ -40,7 +40,7 @@ jobs:
         # The README pipes into bash; the shebang says sh. Both must work, so both run.
         shell: [sh, bash]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install from the working tree
         run: |
@@ -75,7 +75,7 @@ jobs:
     name: install.ps1 (windows-latest)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # A successful install must leave $LASTEXITCODE at 0. GitHub appends
       # `exit $LASTEXITCODE` to every pwsh step, so a non-zero value left behind by any
@@ -114,7 +114,7 @@ jobs:
     name: install.sh refuses a tampered asset
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Guards the security property rather than the happy path: a download whose checksum
       # does not match what the release published must not be installed. Serves the asset

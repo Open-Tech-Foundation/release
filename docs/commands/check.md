@@ -55,7 +55,7 @@ check-release:
   outputs:
     should_release: ${{ steps.check.outputs.should_release }}
   steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
       with:
         fetch-depth: 0            # so the release tags are present to compare against
     - name: Install release

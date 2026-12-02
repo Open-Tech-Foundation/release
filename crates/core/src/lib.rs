@@ -19,6 +19,7 @@
 //!
 //! See `docs/` at the repo root for the full design.
 
+pub mod actions;
 pub mod adapter;
 pub mod build;
 pub mod changelog;

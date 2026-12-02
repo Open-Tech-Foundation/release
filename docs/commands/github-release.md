@@ -111,7 +111,7 @@ permissions:
 
 ```yaml
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: .artifacts/.flat-<slug>/*
 ```
@@ -144,10 +144,10 @@ github-release-<pkg>:
   if: needs.check-release.outputs.release_<pkg> == 'true'
   runs-on: ubuntu-latest
   steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
       with:
         fetch-depth: 0            # previous tags present for semantic-commit notes
-    - uses: actions/download-artifact@v4
+    - uses: actions/download-artifact@v8
       with:
         path: .artifacts
     - name: Install release
