@@ -28,7 +28,8 @@ Implemented in `crates/core/src/publish.rs`. Triggered by a merge to `main` (see
      by hand) is held back instead of shipping as a side effect of the merge. `snapshot` is exempt:
      its per-commit versions never get a changelog section.
 3. **Topological sort** over the internal graph — dependencies before dependents. **Error on
-   cycles.**
+   cycles.** Dev-dependency edges are not followed: they never ship, so a dev-only cycle (a crate
+   whose tests use a test-support crate that depends on it) is allowed.
 4. For each package, in order:
    - `adapter.resolve_workspace_links(pkg)` — inject concrete published versions for any
      `workspace:*` / linked internal deps.
@@ -80,7 +81,8 @@ without remembering anything from the previous run.
 
 - Private apps are never published.
 - Already-published versions are skipped (idempotent).
-- Dependencies publish before dependents (topological order); cycles are a hard error.
+- Dependencies publish before dependents (topological order); cycles are a hard error, except
+  through dev-dependencies, which are not part of the order.
 - First failure halts the run; forward-resume only, no rollback.
 
 ## See also

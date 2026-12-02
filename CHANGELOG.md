@@ -8,6 +8,16 @@ adheres to [Semantic Versioning](https://semver.org/). Work in progress lives un
 
 ## [Unreleased]
 
+## [0.44.0] - 2026-12-02
+
+### Fixed
+
+- **`publish` and `snapshot` no longer fail on a dev-only dependency cycle.** The publish order
+  followed dev-dependency edges, so a Rust workspace whose crates' tests use a test-support crate
+  that depends back on them stopped with `dependency cycle among: …` before publishing anything,
+  though `cargo publish` accepts it. Dev edges never ship, and the version cascade already skipped
+  them; the order now does too. A cycle through real dependencies is still an error.
+
 ## [0.43.0] - 2026-12-02
 
 ### Changed
