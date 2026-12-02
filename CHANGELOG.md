@@ -8,6 +8,8 @@ adheres to [Semantic Versioning](https://semver.org/). Work in progress lives un
 
 ## [Unreleased]
 
+## [0.44.0] - 2026-12-02
+
 ### Fixed
 
 - **`publish` and `snapshot` no longer fail on a dev-only dependency cycle.** The publish order
