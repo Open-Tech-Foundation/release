@@ -14,7 +14,9 @@
 //!   lockstep with the workspace version, and a member's inherited `{ workspace = true }` entry is
 //!   never given a conflicting `version` key.
 //! - **`cargo publish` needs a concrete `version` on path dependencies** → `resolve_workspace_links`
-//!   injects them before publishing.
+//!   injects them before publishing. Not on a path-only dev-dependency: cargo drops those on
+//!   publish, and a version would make the sibling a publish-order constraint that the
+//!   dev-edge-free `topo_order` does not honour.
 //! - **crates.io is source-only** → `publish` ignores any staged binary `staged_assets`
 //!   (binaries are distributed out-of-band, e.g. via GitHub Releases).
 
@@ -453,6 +455,12 @@ impl Adapter for CargoAdapter {
         let mut manifest = CargoManifest::read(&pkg.manifest_path)?;
         let mut changed = false;
         for dep in manifest.deps() {
+            // cargo drops a path-only dev-dependency from the published manifest, so it needs no
+            // version. Adding one would make crates.io hold the sibling before this crate, an
+            // ordering `topo_order` does not keep, since dev edges never ship.
+            if dep.section == "dev-dependencies" && dep.version_req.is_none() {
+                continue;
+            }
             if let Some(version) = versions.get(&dep.name) {
                 // Ensure every internal (path) dep carries a concrete version for publish.
                 if manifest.set_dep_version(dep.section, &dep.name, version) {
@@ -778,6 +786,94 @@ mod tests {
         adapter.resolve_workspace_links(&pkg).unwrap();
         let after = fs::read_to_string(&c_path).unwrap();
         assert!(after.contains("version = \"1.0.0\""), "got: {after}");
+    }
+
+    /// The `version` of `name` in `section` of a manifest, if it has one.
+    fn dep_version(manifest: &str, section: &str, name: &str) -> Option<String> {
+        let doc: DocumentMut = manifest.parse().unwrap();
+        doc[section][name]
+            .as_table_like()
+            .and_then(|t| t.get("version"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+    }
+
+    #[test]
+    fn resolve_workspace_links_leaves_a_path_only_dev_dep_path_only() {
+        // cargo drops a path-only dev-dependency from the published manifest, so it needs no
+        // version. Giving it one makes crates.io hold the sibling first, yet `topo_order` skips
+        // dev edges: a crate whose tests use a later sibling (2D-Engine's draw, testing with its
+        // cpu backend) was published first and failed with `no matching package named ...`.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/*\"]\n",
+        );
+        write(
+            root.join("crates/a/Cargo.toml"),
+            "[package]\nname = \"a\"\nversion = \"1.0.0\"\n",
+        );
+        write(
+            root.join("crates/backend/Cargo.toml"),
+            "[package]\nname = \"backend\"\nversion = \"1.0.0\"\n",
+        );
+        let draw = root.join("crates/draw/Cargo.toml");
+        write(
+            draw.clone(),
+            "[package]\nname = \"draw\"\nversion = \"1.0.0\"\n\n\
+             [dependencies]\na = { path = \"../a\" }\n\n\
+             [dev-dependencies]\nbackend = { path = \"../backend\" }\n",
+        );
+        let adapter = CargoAdapter::new(root);
+
+        adapter
+            .resolve_workspace_links(&dummy_pkg("draw", &draw))
+            .unwrap();
+        let after = fs::read_to_string(&draw).unwrap();
+        assert_eq!(
+            dep_version(&after, "dependencies", "a").as_deref(),
+            Some("1.0.0"),
+            "a normal path dep still gets its version: {after}"
+        );
+        assert_eq!(
+            dep_version(&after, "dev-dependencies", "backend"),
+            None,
+            "a path-only dev dep stays path-only: {after}"
+        );
+    }
+
+    #[test]
+    fn resolve_workspace_links_still_bumps_a_versioned_dev_dep() {
+        // A dev-dependency that already names a version ships with it, so it must keep matching
+        // the sibling it points at.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/*\"]\n",
+        );
+        write(
+            root.join("crates/backend/Cargo.toml"),
+            "[package]\nname = \"backend\"\nversion = \"2.0.0\"\n",
+        );
+        let draw = root.join("crates/draw/Cargo.toml");
+        write(
+            draw.clone(),
+            "[package]\nname = \"draw\"\nversion = \"1.0.0\"\n\n\
+             [dev-dependencies]\nbackend = { path = \"../backend\", version = \"1.0.0\" }\n",
+        );
+        let adapter = CargoAdapter::new(root);
+
+        adapter
+            .resolve_workspace_links(&dummy_pkg("draw", &draw))
+            .unwrap();
+        let after = fs::read_to_string(&draw).unwrap();
+        assert_eq!(
+            dep_version(&after, "dev-dependencies", "backend").as_deref(),
+            Some("2.0.0"),
+            "got: {after}"
+        );
     }
 
     #[test]

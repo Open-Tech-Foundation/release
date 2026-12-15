@@ -8,6 +8,16 @@ adheres to [Semantic Versioning](https://semver.org/). Work in progress lives un
 
 ## [Unreleased]
 
+### Fixed
+
+- **A crate whose tests use a later sibling publishes again.** Before `cargo publish`,
+  `resolve_workspace_links` wrote a `version` onto every internal path dependency, dev-dependencies
+  included. cargo drops a path-only dev-dependency on publish, but with a version it stays, and
+  crates.io must hold the sibling first, while the publish order (dev edges left out since 0.44.0)
+  may put the crate ahead of it. 2D-Engine's draw, whose tests render with its cpu backend, was
+  published before cpu and failed with `no matching package named otf-2d-engine-cpu`. A path-only
+  dev-dependency is now left as it is; one that already names a version is still bumped.
+
 ## [0.44.0] - 2026-12-02
 
 ### Fixed
