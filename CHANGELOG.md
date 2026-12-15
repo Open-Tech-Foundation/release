@@ -8,6 +8,8 @@ adheres to [Semantic Versioning](https://semver.org/). Work in progress lives un
 
 ## [Unreleased]
 
+## [0.45.0] - 2026-12-15
+
 ### Fixed
 
 - **A crate whose tests use a later sibling publishes again.** Before `cargo publish`,
