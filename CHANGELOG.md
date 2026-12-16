@@ -8,6 +8,16 @@ adheres to [Semantic Versioning](https://semver.org/). Work in progress lives un
 
 ## [Unreleased]
 
+### Fixed
+
+- **The release bump leaves a path-only dev-dependency path-only too.** 0.45.0 stopped the publish
+  step from giving one a `version`, but the version bump still did: updating the crates that depend
+  on a bumped sibling wrote a `version` into every dependency section, dev-dependencies included.
+  The release commit then shipped the dev-dependency, and 2D-Engine 0.3.0's draw failed to publish
+  with `otf-2d-engine-cpu = "^0.3.0"` not found. A dev-dependency with a path and no version is now
+  left alone by the bump as well; a versioned dev-dependency and normal dependencies are still
+  bumped.
+
 ## [0.45.0] - 2026-12-15
 
 ### Fixed
