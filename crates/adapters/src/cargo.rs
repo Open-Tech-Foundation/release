@@ -207,6 +207,16 @@ impl CargoManifest {
     /// workspace-inherited entry (`dep = { workspace = true }`) is left untouched: its version lives
     /// in the root `[workspace.dependencies]` pin (bumped separately), and adding a `version` key
     /// beside `workspace = true` is invalid.
+    /// Whether `name` in `section` is a table with a path and no version (nor workspace
+    /// inheritance): cargo drops such a dev-dependency when it publishes.
+    fn is_path_only(&self, section: &str, name: &str) -> bool {
+        self.doc
+            .get(section)
+            .and_then(|s| s.get(name))
+            .and_then(Item::as_table_like)
+            .is_some_and(|dep| dep.contains_key("path") && !dep.contains_key("version"))
+    }
+
     fn set_dep_version(&mut self, section: &str, name: &str, new: &str) -> bool {
         let Some(item) = self.doc.get_mut(section).and_then(|s| s.get_mut(name)) else {
             return false;
@@ -422,6 +432,12 @@ impl Adapter for CargoAdapter {
         let mut manifest = CargoManifest::read(&pkg.manifest_path)?;
         let mut changed = false;
         for section in DEP_SECTIONS {
+            // A path-only dev-dependency stays path-only, as in `resolve_workspace_links`: cargo
+            // drops it from the published manifest, and a version would make crates.io hold the
+            // sibling before this crate, an order `topo_order` does not keep.
+            if section == "dev-dependencies" && manifest.is_path_only(section, dep) {
+                continue;
+            }
             if manifest.set_dep_version(section, dep, new_dep_version) {
                 changed = true;
             }
@@ -873,6 +889,62 @@ mod tests {
             dep_version(&after, "dev-dependencies", "backend").as_deref(),
             Some("2.0.0"),
             "got: {after}"
+        );
+    }
+
+    #[test]
+    fn update_dep_range_leaves_a_path_only_dev_dep_path_only() {
+        // The release bump must not give a path-only dev-dependency a version either: with one,
+        // cargo keeps it in the published manifest and crates.io must hold the sibling first, an
+        // order `topo_order` does not keep. 2D-Engine 0.3.0's draw failed to publish this way.
+        // The same manifest's normal dependency and versioned dev-dependency are still bumped.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/*\"]\n",
+        );
+        write(
+            root.join("crates/backend/Cargo.toml"),
+            "[package]\nname = \"backend\"\nversion = \"2.0.0\"\n",
+        );
+        write(
+            root.join("crates/scene/Cargo.toml"),
+            "[package]\nname = \"scene\"\nversion = \"2.0.0\"\n",
+        );
+        write(
+            root.join("crates/svg/Cargo.toml"),
+            "[package]\nname = \"svg\"\nversion = \"2.0.0\"\n",
+        );
+        let draw = root.join("crates/draw/Cargo.toml");
+        write(
+            draw.clone(),
+            "[package]\nname = \"draw\"\nversion = \"1.0.0\"\n\n\
+             [dependencies]\nscene = { path = \"../scene\", version = \"1.0.0\" }\n\n\
+             [dev-dependencies]\nbackend = { path = \"../backend\" }\n\
+             svg = { path = \"../svg\", version = \"1.0.0\" }\n",
+        );
+        let adapter = CargoAdapter::new(root);
+        let pkg = dummy_pkg("draw", &draw);
+
+        for dep in ["backend", "scene", "svg"] {
+            adapter.update_dep_range(&pkg, dep, "2.0.0").unwrap();
+        }
+        let after = fs::read_to_string(&draw).unwrap();
+        assert_eq!(
+            dep_version(&after, "dev-dependencies", "backend"),
+            None,
+            "a path-only dev dep stays path-only: {after}"
+        );
+        assert_eq!(
+            dep_version(&after, "dev-dependencies", "svg").as_deref(),
+            Some("2.0.0"),
+            "a versioned dev dep follows its sibling: {after}"
+        );
+        assert_eq!(
+            dep_version(&after, "dependencies", "scene").as_deref(),
+            Some("2.0.0"),
+            "a normal dep follows its sibling: {after}"
         );
     }
 
