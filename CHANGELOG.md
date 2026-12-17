@@ -8,6 +8,8 @@ adheres to [Semantic Versioning](https://semver.org/). Work in progress lives un
 
 ## [Unreleased]
 
+## [0.46.0] - 2026-12-17
+
 ### Fixed
 
 - **The release bump leaves a path-only dev-dependency path-only too.** 0.45.0 stopped the publish
