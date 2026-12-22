@@ -181,6 +181,9 @@ enum Command {
         /// Exit non-zero on warnings as well as errors, for a stricter CI gate.
         #[arg(long)]
         strict: bool,
+        /// Print the report as JSON. The exit code is the same.
+        #[arg(long)]
+        json: bool,
     },
     /// CI: print the GitHub Actions build matrix (JSON) for a matrix package from release.toml.
     Matrix {
@@ -294,7 +297,7 @@ fn run() -> Result<()> {
             upgrade::orchestrate(&root, &upgrade::UpgradeOptions { force })?;
             Ok(())
         }
-        Command::Doctor { strict } => {
+        Command::Doctor { strict, json } => {
             let config = ReleaseConfig::load(&root)?;
             let factory = CliAdapterFactory {
                 root: root.clone(),
@@ -312,7 +315,11 @@ fn run() -> Result<()> {
                 .map(|(eco, adapter)| (*eco, adapter.as_ref()))
                 .collect();
             let report = otf_release_core::doctor::run(&adapter_refs, &root, &config)?;
-            anstream::print!("{}", otf_release_core::doctor::render(&report));
+            if json {
+                print!("{}", otf_release_core::doctor::render_json(&report));
+            } else {
+                anstream::print!("{}", otf_release_core::doctor::render(&report));
+            }
             // A non-zero exit makes `doctor` usable as a CI gate, not just a human report.
             let failed = report.has_errors()
                 || (strict && report.count(otf_release_core::doctor::Severity::Warning) > 0);

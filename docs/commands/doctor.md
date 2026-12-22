@@ -5,6 +5,7 @@
 ```
 release doctor            # report; exits non-zero if any error was found
 release doctor --strict   # also exit non-zero on warnings
+release doctor --json     # the same report as JSON, with the same exit code
 ```
 
 Every other command acts at one moment: `check` gates a push, `version` cuts a release, `publish`
@@ -71,6 +72,33 @@ Severity is about **consequence**, not confidence.
 ```
 
 Use `--strict` to fail on warnings too, once the repo is clean enough to hold that line.
+
+## JSON
+
+`--json` prints one object, for scripts, CI annotations and AI agents:
+
+```json
+{
+  "healthy": false,
+  "errors": 1,
+  "warnings": 0,
+  "suggestions": 0,
+  "findings": [
+    {
+      "severity": "error",
+      "code": "unbuilt-publish",
+      "package": "@acme/lib",
+      "message": "…",
+      "fix": "…"
+    }
+  ]
+}
+```
+
+`healthy` means no errors and no warnings. Match on `code` and `severity`; `message` and `fix` are
+prose and may be reworded. `package` and `fix` are `null` when there is none. `severity` can also be
+`info`, for facts rather than problems. If `release.toml` cannot be read, nothing is printed to
+stdout and the error goes to stderr.
 
 ## See also
 

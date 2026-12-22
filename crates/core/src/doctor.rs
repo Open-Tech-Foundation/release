@@ -1539,6 +1539,38 @@ pub fn render(report: &Report) -> String {
     s
 }
 
+/// The report as JSON, for CI and other programs. Findings keep the report's order, worst first.
+///
+/// Keys are only ever added to this: `code` and `severity` are what a caller matches on, and
+/// `message` and `fix` are prose that may be reworded.
+pub fn render_json(report: &Report) -> String {
+    let (errors, warnings) = (
+        report.count(Severity::Error),
+        report.count(Severity::Warning),
+    );
+    let findings: Vec<_> = report
+        .findings
+        .iter()
+        .map(|f| {
+            serde_json::json!({
+                "severity": f.severity.label(),
+                "code": f.code,
+                "package": f.package,
+                "message": f.message,
+                "fix": f.fix,
+            })
+        })
+        .collect();
+    let json = serde_json::json!({
+        "healthy": errors == 0 && warnings == 0,
+        "errors": errors,
+        "warnings": warnings,
+        "suggestions": report.count(Severity::Suggestion),
+        "findings": findings,
+    });
+    format!("{json:#}\n")
+}
+
 /// Counts by severity, for a caller that wants them without walking the findings.
 pub fn tally(report: &Report) -> HashMap<Severity, usize> {
     let mut counts = HashMap::new();
@@ -2661,6 +2693,34 @@ mod tests {
         for key in ["changlog_strategy", "atest", "runs"] {
             assert!(findings[0].message.contains(key), "{key}: {findings:?}");
         }
+    }
+
+    #[test]
+    fn the_json_report_carries_the_same_verdict_and_findings() {
+        let parse = |findings| -> serde_json::Value {
+            serde_json::from_str(&render_json(&Report { findings })).unwrap()
+        };
+        let clean = parse(vec![Finding::new(Severity::Suggestion, "tip", "x")]);
+        assert_eq!(clean["healthy"], true);
+        assert_eq!(clean["suggestions"], 1);
+
+        let broken = parse(vec![
+            Finding::new(Severity::Error, "bad", "say \"no\"")
+                .about("@x/a")
+                .fix("do it"),
+            Finding::new(Severity::Warning, "odd", "y"),
+        ]);
+        assert_eq!(broken["healthy"], false);
+        assert_eq!(
+            (&broken["errors"], &broken["warnings"]),
+            (&1.into(), &1.into())
+        );
+        assert_eq!(
+            broken["findings"][0],
+            serde_json::json!({ "severity": "error", "code": "bad", "package": "@x/a",
+                "message": "say \"no\"", "fix": "do it" })
+        );
+        assert!(broken["findings"][1]["fix"].is_null());
     }
 
     #[test]

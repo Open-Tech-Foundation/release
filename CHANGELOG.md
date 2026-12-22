@@ -15,6 +15,7 @@ adheres to [Semantic Versioning](https://semver.org/). Work in progress lives un
   tokens that bypass 2FA on February 28, 2027. The secrets remain as the fallback, used for packages
   not set up yet and for a first version, which registries do not accept any other way. See
   [trusted-publishing.md](docs/trusted-publishing.md).
+- **`release doctor --json`** prints the report as JSON, for CI and AI agents, with the same exit code.
 - **`release trust` sets up trusted publishing for every package in one run.** It turns the setting
   on, regenerates the workflow, and registers it with npm and crates.io, asking for 2FA once. npm
   deletes a setup that is not used within 2 days, so npm packages with nothing to publish are left for
