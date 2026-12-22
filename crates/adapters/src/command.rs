@@ -20,6 +20,18 @@ pub struct CommandOutput {
 /// Seam over external process execution.
 pub trait CommandRunner: Send + Sync {
     fn run(&self, program: &str, args: &[&str], cwd: &Path) -> Result<CommandOutput>;
+
+    /// Run with extra environment variables, for this command only. A runner that starts no
+    /// process has no environment to set.
+    fn run_with_env(
+        &self,
+        program: &str,
+        args: &[&str],
+        cwd: &Path,
+        _env: &[(&str, &str)],
+    ) -> Result<CommandOutput> {
+        self.run(program, args, cwd)
+    }
 }
 
 /// How long a single external command may run before it is killed.
@@ -39,7 +51,17 @@ pub struct SystemRunner;
 
 impl CommandRunner for SystemRunner {
     fn run(&self, program: &str, args: &[&str], cwd: &Path) -> Result<CommandOutput> {
-        run_with_timeout(program, args, cwd, COMMAND_TIMEOUT)
+        run_with_timeout(program, args, cwd, &[], COMMAND_TIMEOUT)
+    }
+
+    fn run_with_env(
+        &self,
+        program: &str,
+        args: &[&str],
+        cwd: &Path,
+        env: &[(&str, &str)],
+    ) -> Result<CommandOutput> {
+        run_with_timeout(program, args, cwd, env, COMMAND_TIMEOUT)
     }
 }
 
@@ -53,11 +75,13 @@ fn run_with_timeout(
     program: &str,
     args: &[&str],
     cwd: &Path,
+    env: &[(&str, &str)],
     timeout: Duration,
 ) -> Result<CommandOutput> {
     let mut child = Command::new(program)
         .args(args)
         .current_dir(cwd)
+        .envs(env.iter().copied())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -513,8 +537,14 @@ mod tests {
         } else {
             ("sh", vec!["-c", "sleep 30"])
         };
-        let err = run_with_timeout(program, &args, Path::new("."), Duration::from_millis(200))
-            .unwrap_err();
+        let err = run_with_timeout(
+            program,
+            &args,
+            Path::new("."),
+            &[],
+            Duration::from_millis(200),
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("did not finish"), "{err}");
     }
 
@@ -529,6 +559,7 @@ mod tests {
             "sh",
             &["-c", "yes abcdefghij | head -c 200000"],
             Path::new("."),
+            &[],
             Duration::from_secs(30),
         )
         .unwrap();

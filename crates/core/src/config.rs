@@ -921,6 +921,14 @@ pub struct PublishConfig {
     /// commits without changelog notes deserve only a warning.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub ignore_paths: HashMap<String, Vec<String>>,
+    /// Publish to npm and crates.io with the workflow's own identity instead of a stored token.
+    ///
+    /// Grants the generated workflow `id-token: write`; each package must also trust the workflow
+    /// in its registry settings. The [`Secrets`] stay wired as the fallback, because a package's
+    /// first version cannot be published this way. Off by default: it changes the workflow's
+    /// permissions.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub trusted: bool,
 }
 
 /// The path globs a new package starts with in `publish.ignore_paths`.
@@ -1737,6 +1745,7 @@ mod tests {
             hooks: Hooks::default(),
             setup: Default::default(),
             publish: PublishConfig {
+                trusted: true,
                 ignore_paths: HashMap::from([(
                     "docs-site".into(),
                     vec!["docs/**".into(), "**/*.test.ts".into()],

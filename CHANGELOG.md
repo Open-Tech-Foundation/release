@@ -8,6 +8,16 @@ adheres to [Semantic Versioning](https://semver.org/). Work in progress lives un
 
 ## [Unreleased]
 
+### Added
+
+- **Trusted publishing to npm and crates.io.** With `trusted = true` under `[publish]`, the workflow
+  publishes with its own identity instead of a stored token. npm plans to end direct publishing with
+  tokens that bypass 2FA on February 28, 2027. The secrets remain as the fallback, used for packages
+  not set up yet and for a first version, which registries do not accept any other way. Each package
+  must be told to trust the workflow once: see
+  [trusted-publishing.md](docs/trusted-publishing.md). `doctor` points out repos still on tokens,
+  a workflow without the needed permission, and npm packages with no `repository` field.
+
 ### Fixed
 
 - **Cargo dependencies under `[target.<cfg>]` and renamed ones are followed.** Only the three

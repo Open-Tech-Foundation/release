@@ -33,6 +33,7 @@ use toml_edit::{value, DocumentMut, Item, TableLike, Value};
 use otf_release_core::adapter::{Adapter, Bump, DepKind, InternalDep, Pkg};
 
 pub use crate::command::{CommandOutput, CommandRunner, SystemRunner};
+use crate::trustpub::{TrustedPublisher, TrustedRunner};
 
 /// The dependency sections cargo recognizes, in a stable order.
 const DEP_SECTIONS: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
@@ -433,6 +434,8 @@ fn reformat_req(old: &str, new: &str) -> String {
 pub struct CargoAdapter {
     pub root: PathBuf,
     runner: Box<dyn CommandRunner>,
+    /// Set in a CI job that can publish without a stored token.
+    trusted: Option<TrustedPublisher>,
 }
 
 impl CargoAdapter {
@@ -440,6 +443,7 @@ impl CargoAdapter {
         Self {
             root: root.into(),
             runner: Box::new(SystemRunner),
+            trusted: TrustedPublisher::from_env(),
         }
     }
 
@@ -447,6 +451,7 @@ impl CargoAdapter {
         Self {
             root: root.into(),
             runner,
+            trusted: None,
         }
     }
 
@@ -735,8 +740,16 @@ impl Adapter for CargoAdapter {
         // PR), the tree is dirty and a plain `cargo publish` would abort mid-run — after earlier
         // crates in the graph already shipped, with no rollback. Allowing the dirty tree lets the
         // intended resolve edits through instead of stranding a partial release.
+        let trusted = self.trusted.as_ref().map(|publisher| TrustedRunner {
+            inner: self.runner.as_ref(),
+            publisher,
+        });
+        let runner = match &trusted {
+            Some(trusted) => trusted as &dyn CommandRunner,
+            None => self.runner.as_ref(),
+        };
         let out = crate::command::run_publish(
-            self.runner.as_ref(),
+            runner,
             "cargo",
             &["publish", "-p", &pkg.name, "--allow-dirty"],
             &self.root,

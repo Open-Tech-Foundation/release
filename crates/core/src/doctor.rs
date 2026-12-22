@@ -172,6 +172,7 @@ pub fn audit(config: &ReleaseConfig, discovered: &[Discovered], root: &Path) -> 
     matrix_targets(config, &mut findings);
     tool_pin(config, &mut findings);
     supply_chain(config, &released, root, &mut findings);
+    registry_login(config, &released, root, &mut findings);
     facts(config, &released, &mut findings);
 
     let mut report = Report { findings };
@@ -846,6 +847,91 @@ fn stale_blocks(config: &ReleaseConfig, discovered: &[Discovered], out: &mut Vec
             .about(&entry.name)
             .fix("remove the block, or fix `[discovery]` / `adapters` so the package is found"),
         );
+    }
+}
+
+/// How the workflow logs in to npm and crates.io.
+fn registry_login(
+    config: &ReleaseConfig,
+    released: &[&Discovered],
+    root: &Path,
+    out: &mut Vec<Finding>,
+) {
+    let to_registry: Vec<&Discovered> = released
+        .iter()
+        .copied()
+        .filter(|d| {
+            config
+                .package(&d.pkg.name)
+                .is_none_or(|entry| entry.is_publish())
+        })
+        .collect();
+    let has = |eco: Ecosystem| to_registry.iter().any(|d| d.ecosystem == eco);
+    let (npm, cargo) = (has(Ecosystem::Npm), has(Ecosystem::Cargo));
+
+    if !config.publish.trusted && (npm || cargo) {
+        let message = if npm {
+            "npm packages are published with a stored token. npm plans to end direct publishing \
+             with tokens that bypass 2FA on 2027-02-28; trusted publishing needs no token."
+        } else {
+            "Crates are published with a stored token that does not expire by itself. Trusted \
+             publishing needs no token."
+        };
+        out.push(
+            Finding::new(Severity::Suggestion, "token-publishing", message).fix(
+                "set `trusted = true` under `[publish]`, run `release upgrade`, and add this \
+                 workflow as a trusted publisher in each package's registry settings; see \
+                 docs/trusted-publishing.md",
+            ),
+        );
+    }
+
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/release.yml"));
+    if config.publish.trusted
+        && (npm || cargo)
+        && workflow.is_ok_and(|text| !text.contains("id-token: write"))
+    {
+        out.push(
+            Finding::new(
+                Severity::Warning,
+                "trusted-publishing-inactive",
+                "`publish.trusted` is on, but `release.yml` does not grant `id-token: write`, so \
+                 publishing still uses the stored tokens.",
+            )
+            .fix("run `release upgrade` and commit the regenerated workflow"),
+        );
+    }
+
+    // npm signs provenance for a trusted publish from a public repo by itself, and rejects the
+    // package when `repository` does not name the repo it was built in.
+    for d in &to_registry {
+        let signs = config.publish.trusted
+            || config
+                .package(&d.pkg.name)
+                .is_some_and(|entry| entry.provenance);
+        if d.ecosystem != Ecosystem::Npm || !signs {
+            continue;
+        }
+        let names_repo = std::fs::read_to_string(root.join(&d.pkg.manifest_path))
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .is_none_or(|manifest| !manifest["repository"].is_null());
+        if !names_repo {
+            out.push(
+                Finding::new(
+                    Severity::Warning,
+                    "missing-repository",
+                    format!(
+                        "`{}` has no `repository` in its package.json. npm checks it against the \
+                         repository that built the package when it publishes with provenance, which \
+                         trusted publishing from a public repo always does, and rejects a mismatch.",
+                        d.pkg.name
+                    ),
+                )
+                .about(&d.pkg.name)
+                .fix("add `\"repository\": \"github:<owner>/<repo>\"`"),
+            );
+        }
     }
 }
 
@@ -2537,6 +2623,57 @@ mod tests {
         for key in ["changlog_strategy", "atest", "runs"] {
             assert!(findings[0].message.contains(key), "{key}: {findings:?}");
         }
+    }
+
+    #[test]
+    fn registry_login_findings_follow_the_trusted_setting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workflows = tmp.path().join(".github/workflows");
+        std::fs::create_dir_all(&workflows).unwrap();
+        let manifest = tmp.path().join("package.json");
+        std::fs::write(&manifest, r#"{ "name": "a" }"#).unwrap();
+        let discovered = [found(
+            Ecosystem::Npm,
+            pkg("a", "1.0.0", "package.json"),
+            None,
+        )];
+        let mut config = ReleaseConfig {
+            adapters: vec![Ecosystem::Npm],
+            packages: vec![entry("a", Ecosystem::Npm)],
+            ..ReleaseConfig::default()
+        };
+        let login = |config: &ReleaseConfig| -> Vec<&'static str> {
+            let codes = [
+                "token-publishing",
+                "trusted-publishing-inactive",
+                "missing-repository",
+            ];
+            let report = audit(config, &discovered, tmp.path());
+            let mut hit: Vec<_> = report.findings.iter().map(|f| f.code).collect();
+            hit.retain(|code| codes.contains(code));
+            hit
+        };
+        let render = |config: &ReleaseConfig| {
+            let text = crate::init::render_workflow_for_root(config, tmp.path());
+            std::fs::write(workflows.join("release.yml"), text).unwrap();
+        };
+        render(&config);
+        assert_eq!(login(&config), ["token-publishing"]);
+
+        config.publish.trusted = true;
+        assert_eq!(
+            login(&config),
+            ["missing-repository", "trusted-publishing-inactive"]
+        );
+        render(&config);
+        std::fs::write(&manifest, r#"{ "name": "a", "repository": "github:o/r" }"#).unwrap();
+        assert_eq!(login(&config), [""; 0]);
+
+        // Nothing goes to a registry, so there is no login to talk about.
+        config.publish.trusted = false;
+        config.packages[0].mode = Mode::BuildOnly;
+        config.packages[0].adapter = Ecosystem::Cargo;
+        assert_eq!(login(&config), [""; 0]);
     }
 
     #[test]

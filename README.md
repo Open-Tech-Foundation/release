@@ -273,6 +273,7 @@ flowchart TD
 | [ci-workflow](docs/ci-workflow.md) | The single generated `release.yml` model. |
 | [changelog-format](docs/changelog-format.md) | Keep a Changelog conventions and rewrite rules. |
 | [preflight](docs/preflight.md) | Strict, all-or-nothing compliance gate before publish. |
+| [trusted publishing](docs/trusted-publishing.md) | Publish to npm and crates.io without a stored token. |
 
 **Adapters**
 

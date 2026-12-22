@@ -43,6 +43,7 @@ polyglot monorepos.
 | [adapters/generic.md](./adapters/generic.md) | The generic adapter — bring-your-own-commands (e.g. JSR). |
 | [changelog-format.md](./changelog-format.md) | Keep a Changelog conventions and rewrite rules. |
 | [preflight.md](./preflight.md) | The strict, all-or-nothing compliance gate. |
+| [trusted-publishing.md](./trusted-publishing.md) | Publish to npm and crates.io without a stored token. |
 | [ci-workflow.md](./ci-workflow.md) | The single `release.yml` model. |
 | [build-setup.md](./build-setup.md) | `[[setup]]` — steps run in every job for tooling the runner does not ship. |
 | [roadmap.md](./roadmap.md) | Known gaps and upcoming work. |
