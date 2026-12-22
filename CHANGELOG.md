@@ -22,6 +22,9 @@ adheres to [Semantic Versioning](https://semver.org/). Work in progress lives un
   left the repo on the release branch with half-applied edits. They are now discarded and the
   original branch checked out. Cancelling at the review also removes files the run created, which
   it used to leave behind. A failed push keeps the release commit and says how to push it.
+- **A tag shared by several packages is written after the last one is published.** It was written
+  after the first, and `check` reads an existing tag as "released". If a later package failed, only
+  re-running the failed jobs could ship it: any new run reported nothing to release.
 - **`[workspace] exclude` is honoured in Cargo workspaces.** Excluded crates under a `members` glob
   were offered for release.
 - **`self-update` fails when the installer cannot be downloaded.** It reported a successful update.

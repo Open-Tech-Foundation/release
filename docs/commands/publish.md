@@ -37,7 +37,9 @@ Implemented in `crates/core/src/publish.rs`. Triggered by a merge to `main` (see
      **if that directory exists on disk**, else `None` (registry-only). **State comes from
      disk, not config.**
    - On success: push the git tag rendered from `release.toml`'s `tag_format` and (optionally)
-     create a GitHub Release from the package's new changelog section.
+     create a GitHub Release from the package's new changelog section. A tag several packages share
+     (a lockstep group on `v{version}`) is written once the **last** of them is published, because
+     [`check`](./check.md) reads an existing tag as "released".
 
 ## Failure model — halt, never roll back
 

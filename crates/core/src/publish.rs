@@ -4,6 +4,7 @@
 //! first failure (publishing is irreversible — forward-resume only). See
 //! `docs/commands/publish.md`.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Result};
@@ -126,6 +127,54 @@ struct Pending {
     needs_publish: bool,
 }
 
+/// A package whose release a tag stands for. Packages versioned in lockstep can share one tag, and
+/// `check` reads an existing tag as "released", so the tag must not exist before all of them ship.
+struct TagMember<'a> {
+    adapter: &'a dyn Adapter,
+    pkg: crate::adapter::Pkg,
+    tag: String,
+}
+
+/// Packages other than `name` that `tag` also stands for and that have not shipped yet. A package
+/// this run handles is answered by `shipped`; one left to another job (`--package`) is looked up at
+/// its registry, so the job that ships last writes the tag.
+#[allow(clippy::too_many_arguments)]
+fn waiting_on(
+    members: &[TagMember],
+    shipped: &HashSet<String>,
+    held_back: &HashSet<String>,
+    in_run: &HashSet<String>,
+    tag: &str,
+    name: &str,
+    require_release_section: bool,
+) -> Result<Vec<String>> {
+    let mut waiting = Vec::new();
+    for member in members {
+        let pkg = &member.pkg;
+        if member.tag != tag
+            || pkg.name == name
+            || shipped.contains(&pkg.name)
+            || held_back.contains(&pkg.name)
+        {
+            continue;
+        }
+        if in_run.contains(&pkg.name) {
+            waiting.push(pkg.name.clone()); // still ahead in this run
+            continue;
+        }
+        // `version` never cut it, so nothing is going to publish it and the tag must not wait.
+        if require_release_section
+            && !changelog::has_release_section(&pkg.changelog_path, &pkg.version)?
+        {
+            continue;
+        }
+        if !member.adapter.is_published(pkg, &pkg.version)? {
+            waiting.push(pkg.name.clone());
+        }
+    }
+    Ok(waiting)
+}
+
 /// The testable multi-adapter publish flow. Hooks wrap the whole command once, while each adapter
 /// still publishes its own package graph in dependency order.
 pub fn orchestrate_many(
@@ -139,6 +188,11 @@ pub fn orchestrate_many(
 ) -> Result<()> {
     let mut plans = Vec::with_capacity(adapters.len());
     let mut unversioned = Vec::new();
+    let mut members: Vec<TagMember> = Vec::new();
+    let mut shipped: HashSet<String> = HashSet::new();
+    let mut held_back: HashSet<String> = HashSet::new();
+    // Packages another job published, kept with the index of their adapter's plan.
+    let mut left_to_others: Vec<(usize, Pending)> = Vec::new();
 
     for adapter in adapters {
         // Build the graph from *every* discovered package so internal dependency edges always
@@ -159,19 +213,45 @@ pub fn orchestrate_many(
             if !pkg.publishable {
                 continue; // private apps are never published
             }
+            if opts.skip.iter().any(|n| n == &pkg.name) {
+                continue; // build-only: ships via GitHub Release, not a registry
+            }
+            let tag = opts.tags.tag_for(&pkg.name, &pkg.version)?;
+            if !adapter.release_tag_marks_published() {
+                members.push(TagMember {
+                    adapter: *adapter,
+                    pkg: pkg.clone(),
+                    tag: tag.clone(),
+                });
+            }
             if let Some(name) = &opts.package {
                 if &pkg.name != name {
                     continue; // `--package`: this run publishes only the named package
                 }
             }
             if opts.exclude_packages.contains(&pkg.name) {
-                continue; // owned by a separate package-local pipeline; in the graph, not published here
+                // Owned by a separate package-local pipeline; in the graph, not published here.
+                if opts.tag_releases
+                    && !adapter.release_tag_marks_published()
+                    && !git.tag_exists(&tag)?
+                    && adapter.is_published(pkg, &pkg.version)?
+                {
+                    shipped.insert(pkg.name.clone());
+                    left_to_others.push((
+                        plans.len(),
+                        Pending {
+                            pkg: pkg.clone(),
+                            tag,
+                            needs_publish: false,
+                        },
+                    ));
+                }
+                continue;
             }
-            if opts.skip.iter().any(|n| n == &pkg.name) {
-                continue; // build-only: ships via GitHub Release, not a registry
-            }
-            let tag = opts.tags.tag_for(&pkg.name, &pkg.version)?;
             let published = adapter.is_published(pkg, &pkg.version)?;
+            if published {
+                shipped.insert(pkg.name.clone());
+            }
             // A package is fully shipped only when the registry has it AND its tag exists. If it
             // published on an earlier run but the tag/release step failed, it is reprocessed so
             // the missing tag and GitHub Release get created — without re-publishing the version.
@@ -184,6 +264,7 @@ pub fn orchestrate_many(
                 && !changelog::has_release_section(&pkg.changelog_path, &pkg.version)?
             {
                 unversioned.push(format!("{}@{}", pkg.name, pkg.version));
+                held_back.insert(pkg.name.clone());
                 continue;
             }
             pending.push(Pending {
@@ -207,6 +288,19 @@ pub fn orchestrate_many(
         ui::detail("run `release version` and merge its PR to release these");
     }
 
+    // Jobs that ship packages of one shared tag side by side can each find the other's version not
+    // yet visible, and both leave the tag. The run that publishes the rest comes after them, so it
+    // finishes the tag. A tag of a package's own is its own job's to write.
+    for (plan, pending) in left_to_others {
+        if members.iter().filter(|m| m.tag == pending.tag).count() > 1 {
+            plans[plan].pending.push(pending);
+        }
+    }
+
+    let in_run: HashSet<String> = plans
+        .iter()
+        .flat_map(|plan| plan.pending.iter().map(|p| p.pkg.name.clone()))
+        .collect();
     let has_work = plans.iter().any(|plan| !plan.pending.is_empty());
 
     if !has_work {
@@ -235,6 +329,7 @@ pub fn orchestrate_many(
         hook_runner.run_hooks(root, &hooks.pre_publish)?;
     }
 
+    let mut untagged: Vec<(String, Vec<String>)> = Vec::new();
     for plan in plans {
         for p in plan.pending {
             if p.needs_publish {
@@ -259,6 +354,34 @@ pub fn orchestrate_many(
                 }
 
                 plan.adapter.publish(&p.pkg, staged.as_deref())?; // halt on failure (no rollback)
+                shipped.insert(p.pkg.name.clone());
+            }
+
+            // A shared tag waits for the last package it stands for. Written after the first, it
+            // told `check` the release was done, so when a later package failed no new run would
+            // ever publish it.
+            if opts.tag_releases
+                && !plan.adapter.release_tag_marks_published()
+                && !git.tag_exists(&p.tag)?
+            {
+                let waiting = waiting_on(
+                    &members,
+                    &shipped,
+                    &held_back,
+                    &in_run,
+                    &p.tag,
+                    &p.pkg.name,
+                    opts.require_release_section,
+                )?;
+                if !waiting.is_empty() {
+                    if p.needs_publish {
+                        ui::ok(&format!("Published {}@{}", p.pkg.name, p.pkg.version));
+                    }
+                    untagged.retain(|(tag, _)| tag != &p.tag);
+                    untagged.push((p.tag, waiting));
+                    continue;
+                }
+                untagged.retain(|(tag, _)| tag != &p.tag);
             }
 
             // Tag + release are idempotent so a forward-resume after a mid-package failure fills
@@ -287,6 +410,14 @@ pub fn orchestrate_many(
                 (false, false) => {}
             }
         }
+    }
+
+    for (tag, waiting) in untagged {
+        ui::warn(&format!(
+            "Tag {tag} was not created: it also stands for {}, not published yet.",
+            waiting.join(", ")
+        ));
+        ui::detail("the run that publishes the last of them creates the tag and GitHub Release");
     }
 
     if !hooks.post_publish.is_empty() {
