@@ -1554,6 +1554,18 @@ impl ReleaseConfig {
         Ok(config)
     }
 
+    /// Keys in a `release.toml` that no setting reads, as dotted paths (`package.0.atest`).
+    ///
+    /// Loading ignores them, so a CI job pinned to an older tool still runs against a config that
+    /// uses a newer setting. That also makes a misspelled key silently do nothing.
+    pub fn unknown_keys(text: &str) -> Result<Vec<String>> {
+        let mut unknown = Vec::new();
+        let _: Self = serde_ignored::deserialize(toml::Deserializer::new(text), |path| {
+            unknown.push(path.to_string());
+        })?;
+        Ok(unknown)
+    }
+
     /// Serialize to `release.toml` under `root`.
     pub fn save(&self, root: &Path) -> Result<()> {
         let path = Self::path(root);

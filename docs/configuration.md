@@ -294,10 +294,11 @@ error.
 **When one tag is the point.** A lockstep group — crates that inherit one `[workspace.package]
 version` and write to one root `CHANGELOG.md` — can deliberately share a nameless format such as
 `tag_format = "v{version}"`. Every crate still publishes to its registry, but the release gets one
-tag and one GitHub Release whose notes come from the shared changelog: the first crate creates them,
-and the rest find them and only publish. `doctor` accepts this when every package on the shared tag
-has the same version, the same changelog, and `mode = "publish"`. A `build-only` member still needs
-a tag of its own, because its assets go on its own release.
+tag and one GitHub Release whose notes come from the shared changelog, created once the last crate is
+published. `doctor` accepts this when every package on the shared tag has the same version, the same
+changelog, and `mode = "publish"` (or no block, which publishes too). A `build-only` member still
+needs a tag of its own, because its assets go on its own release, and so does a `generic` one,
+because its tag is the only record that it was published.
 
 ### Blocks for packages with no build step
 

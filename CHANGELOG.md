@@ -22,6 +22,16 @@ adheres to [Semantic Versioning](https://semver.org/). Work in progress lives un
   left the repo on the release branch with half-applied edits. They are now discarded and the
   original branch checked out. Cancelling at the review also removes files the run created, which
   it used to leave behind. A failed push keeps the release commit and says how to push it.
+- **`doctor` no longer reports problems that are not there.** A lockstep crate with no `[[package]]`
+  block set off two false tag collisions. A missing block was always an error, though a package that
+  needs no build publishes without one; it is now an error only when the package would ship unbuilt
+  or not at all. `[discovery] npm` entries such as `./packages/*`, `packages/a/` and `!packages/b`
+  were said to match nothing. Lockstep groups were warned about a shared legacy tag format, and
+  packages that are never released about empty `ignore_paths`. A package that a `prepack`, `prepare`
+  or `prepublishOnly` hook builds was said to be published unbuilt.
+- **`doctor` no longer calls a broken setup healthy.** It now warns when no workflow runs `publish`
+  or `github-release` (`missing-workflow`), and when `release.toml` has a key nothing reads
+  (`unknown-setting`), such as a misspelled `attest`.
 - **A tag shared by several packages is written after the last one is published.** It was written
   after the first, and `check` reads an existing tag as "released". If a later package failed, only
   re-running the failed jobs could ship it: any new run reported nothing to release.

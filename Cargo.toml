@@ -24,6 +24,7 @@ anstream = "1"
 anstyle = "1"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
+serde_ignored = "0.1"
 toml = "0.8"
 inquire = "0.7"
 ratatui = "0.30.1"

@@ -29,12 +29,12 @@ Severity is about **consequence**, not confidence.
 
 | Code | Level | What it catches |
 | --- | --- | --- |
-| `tag-collision` | error | Two or more released packages share a `tag_format` with no `{name}`. They format to the same tag as soon as their versions meet, and [`github-release`](./github-release.md) then skips the second as already-shipped — attaching no assets, with no error. |
-| `tag-collision-now` | error | Two packages already resolve to the same tag at their current versions. Only the first to reach the forge ships. |
-| `missing-package-block` | error | A released package has no `[[package]]` block, so it has no build step and nowhere to scope its tag format or changelog. |
+| `tag-collision` | error | Two or more released packages share a `tag_format` with no `{name}`. They format to the same tag as soon as their versions meet, and the second then gets no GitHub Release of its own, with no error. *Not* flagged for a lockstep group (one version, one changelog, all publishing to a registry), where one tag is the point; see [configuration.md](../configuration.md). |
+| `tag-collision-now` | error | Two packages already resolve to the same tag at their current versions. The tag gets one GitHub Release, so the others get none. The same lockstep exception applies. |
+| `missing-package-block` | error / suggestion | A released package has no `[[package]]` block. An **error** when that breaks the release: the package has a build script nothing will run (no publish hook does either), or no package of its ecosystem is configured to publish, so the workflow has no job for it. Otherwise it still ships with the repo-wide settings, and this is a **suggestion**. |
 | `stale-package-block` | error | A block names a package no enabled adapter discovers. Its generated jobs release nothing. |
-| `unbuilt-publish` | error | A package whose manifest declares a build script has no `command` in its block, so it is published without ever being built — for a package whose `files` points at `dist/`, an empty tarball. |
-| `discovery-matches-nothing` | error | A `[discovery] npm` entry matches no package. The list *is* the member set, so whatever it named is not released at all — and a glob matching nothing raises no error anywhere else. |
+| `unbuilt-publish` | error | A package whose manifest declares a build script has no `command` in its block, so it is published without ever being built — for a package whose `files` points at `dist/`, an empty tarball. Not flagged when a `prepack`, `prepare` or `prepublishOnly` hook runs the build, since `npm publish` runs those. |
+| `discovery-matches-nothing` | error | A `[discovery] npm` entry matches no package. The list *is* the member set, so whatever it named is not released at all — and a glob matching nothing raises no error anywhere else. Entries are resolved on disk, so `./packages/*` and `packages/a/` work, and a `!` exclusion is never flagged. |
 | `publish-without-build` | info | Packages that publish as-is: no build script was detected and their block sets no `command`. Usual for a crate, a JSR module or plain JS. A package that should ship compiled output and appears here needs a `command`. |
 | `missing-changelog` | warning | Released packages have no changelog file. Under the curated strategy their `[Unreleased]` is empty by definition, so they are never offered for release. Reported once, listing every package. |
 | `shared-changelog` | warning | Packages at different versions all write notes into one file, interleaving them under a single heading. A lockstep group sharing one changelog is *not* flagged — that is the point of lockstep. |
@@ -46,7 +46,7 @@ Severity is about **consequence**, not confidence.
 | `no-attestation` | suggestion | A build-only package ships assets with no signed provenance. A checksum can be replaced by whoever replaced the asset; an attestation cannot. |
 | `workflow-hand-edited` | warning | `.github/workflows/release.yml` no longer matches the hash stamped on it when it was generated. The next `release upgrade` discards the edit; express it in `release.toml` instead. |
 | `stale-workflow` | error | `.github/workflows/release.yml` has no job for a configured package. It will be versioned and tagged, then build nothing. Run `release upgrade --force`. |
-| `shared-legacy-tag-format` | warning | A repo-wide `legacy_tag_formats` entry has no `{name}` while several packages are released, so every package reads the same release history. |
+| `shared-legacy-tag-format` | warning | A repo-wide `legacy_tag_formats` entry has no `{name}` while several packages are released, so every package reads the same release history. Not flagged for a lockstep group, which shares that history. |
 | `setup-action-missing` | error | A `[[setup]]` step points at `uses: ./…` with no `action.yml` in the repo. GitHub resolves the path against the checkout and fails the job at startup, before doing any work. A published `owner/repo@v1` is resolved by GitHub, so it is not checked against disk. See [build-setup.md](../build-setup.md). |
 | `checkout-sha256` | error | A workflow in `.github/workflows/` checks out with `actions/checkout` older than v6 in a repository that uses SHA-256 object IDs. Those versions always clone as SHA-1, so every job fails at its first step with `fatal: mismatched algorithms: client sha1; server sha256`. Every workflow is checked, not only `release.yml`. |
 | `outdated-action` | suggestion | A workflow pins an action `release` generates (`actions/checkout`, `actions/setup-node`, the artifact actions, …) to an older major version than `release` now emits. Branch and commit-SHA pins are not compared. For a generated workflow the fix is `release upgrade`. |
@@ -54,7 +54,9 @@ Severity is about **consequence**, not confidence.
 | `setup-targets-never-runs` | warning | A `setup.targets` filter on a step no matrix package receives. The filter selects matrix rows and there are none, so the step is emitted in no job at all. |
 | `setup-targets-redundant` | suggestion | A `setup.targets` filter naming every triple those packages build, so it selects nothing. For a step that reads `matrix.*` the filter is what keeps it out of jobs with no matrix, so the fix offered is `jobs = ["build"]`, not removal. |
 | `setup-matrix-outside-build` | warning | A setup step reads `matrix.*` but also runs in jobs with no matrix, where the expression is an empty string. Add `jobs = ["build"]`. |
-| `empty-ignore-paths` | suggestion | One or more `publish.ignore_paths` entries have an empty glob list, which does nothing. Reported once for all of them. |
+| `empty-ignore-paths` | suggestion | One or more released packages have an empty `publish.ignore_paths` list, which does nothing. Reported once for all of them. |
+| `missing-workflow` | warning | No workflow in `.github/workflows` runs `release publish` or `release github-release`, so merging a release PR publishes nothing. Run `release upgrade`, unless something outside the repo publishes it. |
+| `unknown-setting` | warning | `release.toml` sets a key nothing reads, usually a misspelling. Loading ignores it, so the default stays in force. |
 
 ## In CI
 

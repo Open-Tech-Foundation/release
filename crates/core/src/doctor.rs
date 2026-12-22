@@ -91,6 +91,15 @@ pub struct Report {
 }
 
 impl Report {
+    fn sort(&mut self) {
+        self.findings.sort_by(|a, b| {
+            a.severity
+                .cmp(&b.severity)
+                .then_with(|| a.code.cmp(b.code))
+                .then_with(|| a.package.cmp(&b.package))
+        });
+    }
+
     /// A release built from this setup will misbehave.
     pub fn has_errors(&self) -> bool {
         self.findings.iter().any(|f| f.severity == Severity::Error)
@@ -130,7 +139,12 @@ pub fn run(
             });
         }
     }
-    Ok(audit(config, &discovered, root))
+    let mut report = audit(config, &discovered, root);
+    if let Ok(text) = std::fs::read_to_string(root.join(crate::config::CONFIG_FILE)) {
+        unknown_settings(&text, &mut report.findings);
+        report.sort();
+    }
+    Ok(report)
 }
 
 /// The whole audit as a pure function of the config, what was discovered, and the files on disk.
@@ -144,28 +158,91 @@ pub fn audit(config: &ReleaseConfig, discovered: &[Discovered], root: &Path) -> 
         .collect();
 
     tag_collisions(config, &released, root, &mut findings);
+    missing_workflow(root, &released, &mut findings);
     stale_workflow(config, root, &mut findings);
     hand_edited_workflow(root, &mut findings);
     setup_actions(config, root, &mut findings);
     outdated_actions(config, root, &mut findings);
     setup_targets(config, &mut findings);
-    missing_blocks(config, &released, &mut findings);
+    missing_blocks(config, &released, root, &mut findings);
     stale_blocks(config, discovered, &mut findings);
-    unbuilt_publishes(config, &released, &mut findings);
-    empty_discovery_globs(config, discovered, &mut findings);
+    unbuilt_publishes(config, &released, root, &mut findings);
+    empty_discovery_globs(config, discovered, root, &mut findings);
     changelog_files(config, &released, root, &mut findings);
     matrix_targets(config, &mut findings);
     tool_pin(config, &mut findings);
-    supply_chain(config, &released, &mut findings);
+    supply_chain(config, &released, root, &mut findings);
     facts(config, &released, &mut findings);
 
-    findings.sort_by(|a, b| {
-        a.severity
-            .cmp(&b.severity)
-            .then_with(|| a.code.cmp(b.code))
-            .then_with(|| a.package.cmp(&b.package))
-    });
-    Report { findings }
+    let mut report = Report { findings };
+    report.sort();
+    report
+}
+
+/// Packages that move as one: a single version and a single changelog between them.
+fn is_lockstep(config: &ReleaseConfig, root: &Path, group: &[&Discovered]) -> bool {
+    let layout = config.changelog_layout();
+    let versions: HashSet<&str> = group.iter().map(|d| d.pkg.version.as_str()).collect();
+    let changelogs: HashSet<_> = group
+        .iter()
+        .map(|d| changelog_path(&layout, root, d))
+        .collect();
+    versions.len() == 1 && changelogs.len() == 1
+}
+
+/// A key `release.toml` sets that nothing reads. Loading skips it without a word, so a misspelled
+/// `attest` or `changelog_strategy` leaves the default in force and looks configured.
+fn unknown_settings(text: &str, out: &mut Vec<Finding>) {
+    let keys = crate::config::ReleaseConfig::unknown_keys(text).unwrap_or_default();
+    if keys.is_empty() {
+        return;
+    }
+    out.push(
+        Finding::new(
+            Severity::Warning,
+            "unknown-setting",
+            format!(
+                "`release.toml` sets {} key(s) that `release` does not read, so they have no \
+                 effect: {}.",
+                keys.len(),
+                keys.iter()
+                    .map(|k| format!("`{k}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )
+        .fix(
+            "check the spelling against docs/configuration.md, or remove the key; if it is newer \
+             than this binary, run `release self-update`",
+        ),
+    );
+}
+
+/// Merging a release PR ships nothing unless something then runs `publish` or `github-release`.
+/// Any workflow counts, not only the generated `release.yml`.
+fn missing_workflow(root: &Path, released: &[&Discovered], out: &mut Vec<Finding>) {
+    if released.is_empty() {
+        return;
+    }
+    let releases = std::fs::read_dir(root.join(".github/workflows"))
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| std::fs::read_to_string(entry.ok()?.path()).ok())
+        .any(|text| text.contains("release publish") || text.contains("release github-release"));
+    if !releases {
+        out.push(
+            Finding::new(
+                Severity::Warning,
+                "missing-workflow",
+                "no workflow in `.github/workflows` runs `release publish` or \
+                 `release github-release`, so merging a release PR publishes nothing.",
+            )
+            .fix(
+                "run `release upgrade` to generate `release.yml`, unless something outside this \
+                 repo publishes it",
+            ),
+        );
+    }
 }
 
 /// The generated workflow is written from `release.toml`, and adding a `[[package]]` does not
@@ -574,10 +651,10 @@ fn check_setup_targets(
 /// and the second package's GitHub Release is skipped as "already shipped" with no assets attached.
 ///
 /// The one exception is a lockstep group of registry packages: same version, one changelog, and
-/// `mode = "publish"`. Sharing a tag is then the intent — one tag and one GitHub Release for the
-/// whole group — and `publish` already handles it: the first package creates the tag and release,
-/// the rest find them and only push to their registry. A `build-only` member still collides,
-/// because its assets need a release of its own.
+/// `mode = "publish"` (which a package with no block defaults to). Sharing a tag is then the
+/// intent — one tag and one GitHub Release for the whole group — and `publish` handles it, writing
+/// the tag once the last of them is out. A `build-only` member still collides, because its assets
+/// need a release of its own, and so does a generic one: its tag is the only record that it shipped.
 fn tag_collisions(
     config: &ReleaseConfig,
     released: &[&Discovered],
@@ -585,23 +662,19 @@ fn tag_collisions(
     out: &mut Vec<Finding>,
 ) {
     let tags = config.tag_formats();
-    let layout = config.changelog_layout();
     let one_release = |names: &[&str]| {
-        let group: Vec<&&Discovered> = released
+        let group: Vec<&Discovered> = released
             .iter()
+            .copied()
             .filter(|d| names.contains(&d.pkg.name.as_str()))
             .collect();
-        let versions: HashSet<&str> = group.iter().map(|d| d.pkg.version.as_str()).collect();
-        let changelogs: HashSet<_> = group
-            .iter()
-            .map(|d| changelog_path(&layout, root, d))
-            .collect();
         let registry_only = group.iter().all(|d| {
-            config
-                .package(&d.pkg.name)
-                .is_some_and(|e| e.mode == crate::config::Mode::Publish)
+            d.ecosystem != Ecosystem::Generic
+                && config
+                    .package(&d.pkg.name)
+                    .is_none_or(|e| e.mode == crate::config::Mode::Publish)
         });
-        versions.len() == 1 && changelogs.len() == 1 && registry_only
+        registry_only && is_lockstep(config, root, &group)
     };
 
     // Same *format* without `{name}`: latent, and independent of what the versions happen to be
@@ -625,8 +698,8 @@ fn tag_collisions(
                 format!(
                     "{} packages share the tag format `{format}`, which has no `{{name}}`: {}. \
                      They format to the same tag whenever their versions match, and the second \
-                     one's GitHub Release is then skipped as already-shipped — attaching no \
-                     assets, with no error.",
+                     one then gets no GitHub Release of its own, with no error: its notes and \
+                     any build-only assets are never attached.",
                     names.len(),
                     names.join(", ")
                 ),
@@ -656,7 +729,8 @@ fn tag_collisions(
                 "tag-collision-now",
                 format!(
                     "{} packages resolve to the tag `{tag}` at their current versions: {}. \
-                     Only the first to reach the forge will ship.",
+                     The tag gets one GitHub Release, made by whichever reaches it first; the \
+                     others get none.",
                     names.len(),
                     names.join(", ")
                 ),
@@ -666,20 +740,51 @@ fn tag_collisions(
     }
 }
 
-/// A released package with no block cannot be configured — no build step, no scoped tag format,
-/// no scoped changelog.
-fn missing_blocks(config: &ReleaseConfig, released: &[&Discovered], out: &mut Vec<Finding>) {
+/// A released package with no block cannot be configured. What that costs depends on the package:
+/// one with a build script is published without being built, and one whose ecosystem has no publish
+/// job is not published at all. Anything else ships from the shared publish job as it is.
+fn missing_blocks(
+    config: &ReleaseConfig,
+    released: &[&Discovered],
+    root: &Path,
+    out: &mut Vec<Finding>,
+) {
     for d in released {
         if config.package(&d.pkg.name).is_some() {
             continue;
         }
+        // Mirrors the generated workflow: the shared publish job covers npm whenever it is enabled,
+        // and any other ecosystem once one of its packages is configured to publish.
+        let has_publish_job = d.ecosystem == Ecosystem::Npm
+            || config
+                .packages
+                .iter()
+                .any(|e| e.adapter == d.ecosystem && e.is_publish());
+        let (severity, cost) = if d.build_command.is_some() && !builds_on_publish(root, d) {
+            (
+                Severity::Error,
+                "It declares a build script, and with no block to run it the package is published \
+                 without being built.",
+            )
+        } else if !has_publish_job {
+            (
+                Severity::Error,
+                "No package of its ecosystem is configured to publish, so the generated workflow \
+                 has no job that would publish it.",
+            )
+        } else {
+            (
+                Severity::Suggestion,
+                "It still publishes, with the repo-wide settings; a block is where its own build, \
+                 tag format or changelog would go.",
+            )
+        };
         out.push(
             Finding::new(
-                Severity::Error,
+                severity,
                 "missing-package-block",
                 format!(
-                    "`{}` is released but has no `[[package]]` block, so it has no build step and \
-                     nowhere to scope its tag format or changelog.",
+                    "`{}` is released but has no `[[package]]` block. {cost}",
                     d.pkg.name
                 ),
             )
@@ -718,9 +823,41 @@ fn stale_blocks(config: &ReleaseConfig, discovered: &[Discovered], out: &mut Vec
     }
 }
 
+/// Whether `npm publish` builds the package itself, through a lifecycle hook that runs its `build`
+/// script. A hook that does something else (`husky`, a lint) does not count.
+fn builds_on_publish(root: &Path, d: &Discovered) -> bool {
+    if d.ecosystem != Ecosystem::Npm {
+        return false;
+    }
+    let Some(manifest) = std::fs::read_to_string(root.join(&d.pkg.manifest_path))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+    else {
+        return false;
+    };
+    let script = |name: &str| manifest["scripts"][name].as_str().unwrap_or_default();
+    let build = script("build").trim();
+    ["prepublishOnly", "prepack", "prepare"].iter().any(|hook| {
+        script(hook).split(['&', ';', '|']).map(str::trim).any(|c| {
+            let words: Vec<&str> = c.split_whitespace().collect();
+            (!build.is_empty() && c == build)
+                || matches!(
+                    words.as_slice(),
+                    ["npm" | "pnpm" | "yarn" | "bun", "run", "build", ..]
+                        | ["pnpm" | "yarn", "build", ..]
+                )
+        })
+    })
+}
+
 /// The npm trap: a package whose manifest declares a build, configured with none. `npm publish`
 /// then packs whatever is on disk — for a package whose `files` points at `dist/`, nothing.
-fn unbuilt_publishes(config: &ReleaseConfig, released: &[&Discovered], out: &mut Vec<Finding>) {
+fn unbuilt_publishes(
+    config: &ReleaseConfig,
+    released: &[&Discovered],
+    root: &Path,
+    out: &mut Vec<Finding>,
+) {
     // Packages that publish straight from source: no build script was detected and no block
     // configures one. Usually deliberate (a crate, a JSR module, plain JS), so it is a fact, not a
     // fault — but a package expected to ship compiled output shows up here first.
@@ -754,7 +891,7 @@ fn unbuilt_publishes(config: &ReleaseConfig, released: &[&Discovered], out: &mut
         let Some(entry) = config.package(&d.pkg.name) else {
             continue; // already reported as a missing block
         };
-        if !entry.command.trim().is_empty() {
+        if !entry.command.trim().is_empty() || builds_on_publish(root, d) {
             continue;
         }
         out.push(
@@ -780,29 +917,27 @@ fn unbuilt_publishes(config: &ReleaseConfig, released: &[&Discovered], out: &mut
 fn empty_discovery_globs(
     config: &ReleaseConfig,
     discovered: &[Discovered],
+    root: &Path,
     out: &mut Vec<Finding>,
 ) {
-    if config.discovery.npm.is_empty() {
-        return;
-    }
-    let found: Vec<&Pkg> = discovered
+    // Resolved on disk, so `./packages/a/` and `packages/a` are the same place.
+    let resolve = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let found: HashSet<_> = discovered
         .iter()
         .filter(|d| d.ecosystem == Ecosystem::Npm)
-        .map(|d| &d.pkg)
+        .map(|d| resolve(&root.join(&d.pkg.manifest_path)))
         .collect();
     for pattern in &config.discovery.npm {
-        // A pattern contributes if some discovered manifest sits under a path it could name.
-        let literal_dir = !pattern.contains('*') && !pattern.contains('?');
-        let matched = found.iter().any(|pkg| {
-            let manifest = pkg.manifest_path.to_string_lossy().replace('\\', "/");
-            if literal_dir {
-                manifest.contains(&format!("{pattern}/"))
-            } else {
-                // A glob's fixed prefix is enough to tell whether it contributed anything.
-                let prefix = pattern.split(['*', '?']).next().unwrap_or("");
-                prefix.is_empty() || manifest.contains(prefix)
-            }
-        });
+        // An exclusion names what to leave out; matching no package is its job.
+        if pattern.starts_with('!') {
+            continue;
+        }
+        let manifests = root.join(pattern).join("package.json");
+        let matched = glob::glob(&manifests.to_string_lossy())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|manifest| found.contains(&resolve(&manifest)));
         if !matched {
             out.push(
                 Finding::new(
@@ -1000,7 +1135,12 @@ fn tool_pin(config: &ReleaseConfig, out: &mut Vec<Finding>) {
 
 /// A downloaded binary is only trustworthy if its origin can be proved. Checksums show it arrived
 /// intact; only attestation shows who built it.
-fn supply_chain(config: &ReleaseConfig, released: &[&Discovered], out: &mut Vec<Finding>) {
+fn supply_chain(
+    config: &ReleaseConfig,
+    released: &[&Discovered],
+    root: &Path,
+    out: &mut Vec<Finding>,
+) {
     for entry in config.packages.iter().filter(|p| p.is_build_only()) {
         if !entry.checksums {
             out.push(
@@ -1041,7 +1181,8 @@ fn supply_chain(config: &ReleaseConfig, released: &[&Discovered], out: &mut Vec<
     // one package that is exactly right; with several it silently hands one package's tag history
     // to all of them — including packages that never shipped, which then stop reading as first
     // releases and get bumped from a version they never published.
-    if released.len() > 1 {
+    // Packages in lockstep share that history rightly.
+    if released.len() > 1 && !is_lockstep(config, root, released) {
         let nameless: Vec<&str> = config
             .legacy_tag_formats
             .iter()
@@ -1081,7 +1222,8 @@ fn supply_chain(config: &ReleaseConfig, released: &[&Discovered], out: &mut Vec<
         .publish
         .ignore_paths
         .iter()
-        .filter(|(_, globs)| globs.is_empty())
+        // Only a released package is ever held to its changelog.
+        .filter(|(name, globs)| globs.is_empty() && released.iter().any(|d| &d.pkg.name == *name))
         .map(|(name, _)| name.as_str())
         .collect();
     // `ignore_paths` is a HashMap, so without this the same config lists its packages in a
@@ -2083,7 +2225,10 @@ mod tests {
         let report = audit(&config, &discovered, Path::new("/repo"));
         let errors = codes(&report, Severity::Error);
         assert!(errors.contains(&"unbuilt-publish"), "{report:?}");
-        assert!(errors.contains(&"missing-package-block"), "{report:?}");
+        assert!(
+            codes(&report, Severity::Suggestion).contains(&"missing-package-block"),
+            "`@x/types` needs no build, so it ships without a block: {report:?}"
+        );
         // The fix names the exact command the adapter detected.
         let unbuilt = report
             .findings
@@ -2108,33 +2253,221 @@ mod tests {
     }
 
     #[test]
-    fn flags_a_declared_member_directory_that_matches_nothing() {
+    fn flags_only_the_discovery_entries_that_match_no_package() {
+        let tmp = tempfile::tempdir().unwrap();
+        for dir in ["packages/postgres", "packages/legacy"] {
+            std::fs::create_dir_all(tmp.path().join(dir)).unwrap();
+            std::fs::write(tmp.path().join(dir).join("package.json"), "{}").unwrap();
+        }
         let config = ReleaseConfig {
             tag_format: "{name}@{version}".to_string(),
             adapters: vec![Ecosystem::Npm],
             discovery: Discovery {
-                npm: vec![
-                    "packages/postgres".to_string(),
-                    "packages/types".to_string(),
-                ],
+                npm: [
+                    // The same package, spelled every way the adapter accepts.
+                    "packages/postgres",
+                    "./packages/*",
+                    "packages/postgres/",
+                    "!packages/legacy",
+                    // Moved, and the declaration was left behind.
+                    "packages/types",
+                    "lib/*",
+                ]
+                .map(String::from)
+                .to_vec(),
             },
             packages: vec![entry("@x/postgres", Ecosystem::Npm)],
             ..ReleaseConfig::default()
         };
-        // `packages/types` was moved and the declaration was left behind.
         let discovered = vec![found(
             Ecosystem::Npm,
             pkg("@x/postgres", "0.0.1", "packages/postgres/package.json"),
             None,
         )];
 
+        let report = audit(&config, &discovered, tmp.path());
+        let flagged: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| f.code == "discovery-matches-nothing")
+            .map(|f| f.message.split('`').nth(3).unwrap())
+            .collect();
+        assert_eq!(flagged, ["packages/types", "lib/*"], "{report:?}");
+    }
+
+    /// The PDF repo: a crate added to a lockstep workspace before its block was written. It ships
+    /// with the others, but was reported as three errors, two of them about a tag shared on purpose.
+    #[test]
+    fn a_lockstep_crate_without_a_block_is_not_an_error() {
+        let config = ReleaseConfig {
+            tag_format: "v{version}".to_string(),
+            adapters: vec![Ecosystem::Cargo],
+            changelog_scope: ChangelogScope::Root,
+            legacy_tag_formats: vec!["release-{version}".to_string()],
+            packages: vec![entry("pdf", Ecosystem::Cargo)],
+            ..ReleaseConfig::default()
+        };
+        let mut discovered = vec![
+            found(
+                Ecosystem::Cargo,
+                pkg("pdf", "0.5.0", "crates/pdf/Cargo.toml"),
+                None,
+            ),
+            found(
+                Ecosystem::Cargo,
+                pkg("pdf-write", "0.5.0", "crates/write/Cargo.toml"),
+                None,
+            ),
+        ];
+        let report = audit(&config, &discovered, Path::new("/repo"));
+        assert!(!report.has_errors(), "{report:?}");
+        assert!(codes(&report, Severity::Suggestion).contains(&"missing-package-block"));
+        assert!(!codes(&report, Severity::Warning).contains(&"shared-legacy-tag-format"));
+
+        // A generic package has only its tag to say it shipped, so it cannot share one.
+        discovered[1].ecosystem = Ecosystem::Generic;
+        let report = audit(&config, &discovered, Path::new("/repo"));
+        assert!(codes(&report, Severity::Error).contains(&"tag-collision"));
+    }
+
+    #[test]
+    fn a_missing_block_is_an_error_when_the_package_would_not_ship_right() {
+        let config = ReleaseConfig {
+            tag_format: "{name}@{version}".to_string(),
+            adapters: vec![Ecosystem::Npm, Ecosystem::Cargo],
+            ..ReleaseConfig::default()
+        };
+        let severity = |ecosystem, build| {
+            let discovered = [found(ecosystem, pkg("a", "1.0.0", "a/manifest"), build)];
+            audit(&config, &discovered, Path::new("/repo"))
+                .findings
+                .iter()
+                .find(|f| f.code == "missing-package-block")
+                .map(|f| f.severity)
+        };
+        let suggestion = Some(Severity::Suggestion);
+        let error = Some(Severity::Error);
+        assert_eq!(severity(Ecosystem::Npm, None), suggestion);
+        assert_eq!(severity(Ecosystem::Npm, Some("npm run build")), error);
+        // No cargo package is configured, so the workflow has no cargo publish job.
+        assert_eq!(severity(Ecosystem::Cargo, None), error);
+    }
+
+    #[test]
+    fn a_package_built_by_its_own_publish_hook_is_not_unbuilt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config = ReleaseConfig::default();
+        let discovered = [found(
+            Ecosystem::Npm,
+            pkg("a", "1.0.0", "package.json"),
+            Some("npm run build"),
+        )];
+        for (hook, built) in [
+            (r#""prepack": "npm run build""#, true),
+            (r#""prepublishOnly": "npm test && pnpm build""#, true),
+            (r#""prepare": "tsc -p .""#, true),
+            (r#""prepare": "husky""#, false),
+            (r#""prepack": "npm run build-docs""#, false),
+            // npm no longer runs this one on publish.
+            (r#""prepublish": "npm run build""#, false),
+        ] {
+            std::fs::write(
+                tmp.path().join("package.json"),
+                format!(r#"{{ "scripts": {{ "build": "tsc -p .", {hook} }} }}"#),
+            )
+            .unwrap();
+            for block in [true, false] {
+                config.packages.clear();
+                if block {
+                    config.packages.push(entry("a", Ecosystem::Npm));
+                }
+                let report = audit(&config, &discovered, tmp.path());
+                assert_eq!(
+                    !report.has_errors(),
+                    built,
+                    "{hook}, block {block}: {report:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn empty_ignore_paths_of_an_unreleased_package_are_not_mentioned() {
+        let mut config = ReleaseConfig {
+            tag_format: "{name}@{version}".to_string(),
+            skip_publish: vec!["internal".to_string()],
+            packages: vec![entry("lib", Ecosystem::Cargo)],
+            ..ReleaseConfig::default()
+        };
+        for name in ["internal", "gone", "lib"] {
+            config
+                .publish
+                .ignore_paths
+                .insert(name.to_string(), Vec::new());
+        }
+        let discovered = ["internal", "lib"].map(|name| {
+            found(
+                Ecosystem::Cargo,
+                pkg(name, "1.0.0", &format!("crates/{name}/Cargo.toml")),
+                None,
+            )
+        });
         let report = audit(&config, &discovered, Path::new("/repo"));
         let finding = report
             .findings
             .iter()
-            .find(|f| f.code == "discovery-matches-nothing")
-            .expect("the stale glob must be reported");
-        assert!(finding.message.contains("packages/types"), "{finding:?}");
+            .find(|f| f.code == "empty-ignore-paths")
+            .unwrap();
+        assert!(finding.message.contains("1 package(s)"), "{finding:?}");
+        assert!(finding.message.contains(": lib."), "{finding:?}");
+    }
+
+    #[test]
+    fn a_misspelled_setting_is_reported_wherever_it_sits() {
+        let mut findings = Vec::new();
+        let good = "adapters = [\"npm\"]\ntag_format = \"v{version}\"\n\
+                    [[package]]\nname = \"a\"\nadapter = \"npm\"\nmode = \"publish\"\nattest = true\n\
+                    [[package.setup]]\nrun = [\"x\"]\n";
+        unknown_settings(good, &mut findings);
+        assert_eq!(findings, []);
+
+        let bad = good
+            .replace(
+                "tag_format",
+                "changlog_strategy = \"generated\"\ntag_format",
+            )
+            .replace("attest", "atest")
+            .replace("run =", "runs =");
+        unknown_settings(&bad, &mut findings);
+        assert_eq!(findings.len(), 1);
+        for key in ["changlog_strategy", "atest", "runs"] {
+            assert!(findings[0].message.contains(key), "{key}: {findings:?}");
+        }
+    }
+
+    #[test]
+    fn a_repo_where_nothing_runs_publish_is_not_healthy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workflows = tmp.path().join(".github/workflows");
+        std::fs::create_dir_all(&workflows).unwrap();
+        std::fs::write(workflows.join("ci.yml"), "run: cargo test\n").unwrap();
+        let config = ReleaseConfig {
+            packages: vec![entry("a", Ecosystem::Cargo)],
+            ..ReleaseConfig::default()
+        };
+        let discovered = [found(
+            Ecosystem::Cargo,
+            pkg("a", "1.0.0", "Cargo.toml"),
+            None,
+        )];
+        let missing = || {
+            codes(&audit(&config, &discovered, tmp.path()), Severity::Warning)
+                .contains(&"missing-workflow")
+        };
+        assert!(missing());
+        // Any workflow that publishes will do, not only the generated one.
+        std::fs::write(workflows.join("ship.yaml"), "run: release publish\n").unwrap();
+        assert!(!missing());
     }
 
     #[test]
@@ -2314,6 +2647,14 @@ mod tests {
             pkg("@x/driver", "0.0.1", "packages/driver/package.json"),
             Some("npm run build"),
         )];
+
+        let workflows = tmp.path().join(".github/workflows");
+        std::fs::create_dir_all(&workflows).unwrap();
+        std::fs::write(
+            workflows.join("release.yml"),
+            crate::init::render_workflow_for_root(&config, tmp.path()),
+        )
+        .unwrap();
 
         let report = audit(&config, &discovered, tmp.path());
         assert!(!report.has_errors(), "{report:?}");
