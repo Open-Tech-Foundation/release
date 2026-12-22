@@ -10,6 +10,9 @@ It supports both independent (concrete-version) crates and **lockstep workspaces
 Members come from the root `Cargo.toml`'s `[workspace] members` globs, plus the root crate when the
 root manifest declares a `[package]`.
 
+`[workspace] exclude` is honoured the way cargo does it: an excluded path drops everything under it,
+unless `members` lists that place literally rather than through a glob.
+
 A repo with **no root `Cargo.toml` at all** declares no crates there, which is an empty result
 rather than an error — the mirror of the [npm case](./npm.md#workspace-discovery). A polyglot repo
 whose root belongs to another ecosystem (crates under `rust/`, say) would otherwise abort every

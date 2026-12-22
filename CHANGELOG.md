@@ -22,6 +22,8 @@ adheres to [Semantic Versioning](https://semver.org/). Work in progress lives un
   left the repo on the release branch with half-applied edits. They are now discarded and the
   original branch checked out. Cancelling at the review also removes files the run created, which
   it used to leave behind. A failed push keeps the release commit and says how to push it.
+- **`[workspace] exclude` is honoured in Cargo workspaces.** Excluded crates under a `members` glob
+  were offered for release.
 
 ## [0.46.0] - 2026-12-17
 

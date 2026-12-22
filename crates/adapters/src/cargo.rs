@@ -138,9 +138,19 @@ impl CargoManifest {
     }
 
     fn workspace_members(&self) -> Vec<String> {
+        self.workspace_strings("members")
+    }
+
+    /// `[workspace] exclude`: literal paths, not globs.
+    fn workspace_exclude(&self) -> Vec<String> {
+        self.workspace_strings("exclude")
+    }
+
+    /// A string array under `[workspace]`, empty when absent.
+    fn workspace_strings(&self, key: &str) -> Vec<String> {
         self.doc
             .get("workspace")
-            .and_then(|w| w.get("members"))
+            .and_then(|w| w.get(key))
             .and_then(Item::as_array)
             .map(|arr| {
                 arr.iter()
@@ -464,12 +474,33 @@ impl CargoAdapter {
             Layout::Workspace { root_is_member } => root_is_member,
         };
 
+        // cargo's rule: an excluded path drops everything under it, unless `members` names that
+        // place literally. A glob does not count as naming it, so `members = ["crates/*"]` with
+        // `exclude = ["crates/x"]` leaves `x` out.
+        let members = root.workspace_members();
+        let excluded = root.workspace_exclude();
+        let is_excluded = |dir: &Path| {
+            // `glob` drops a leading `./`, and the default root is `.`: compare without it.
+            let plain = |path: &Path| -> PathBuf {
+                path.components()
+                    .filter(|c| !matches!(c, std::path::Component::CurDir))
+                    .collect()
+            };
+            let dir = plain(dir);
+            let under = |paths: &[String]| {
+                paths
+                    .iter()
+                    .any(|p| dir.starts_with(plain(&self.root.join(p))))
+            };
+            under(&excluded) && !under(&members)
+        };
+
         let mut dirs = BTreeSet::new();
         if root_is_member {
             dirs.insert(self.root.clone());
         }
-        for pattern in root.workspace_members() {
-            let joined = self.root.join(&pattern).join("Cargo.toml");
+        for pattern in &members {
+            let joined = self.root.join(pattern).join("Cargo.toml");
             let glob_str = joined
                 .to_str()
                 .ok_or_else(|| anyhow!("non-UTF-8 path in workspace member: {pattern}"))?;
@@ -477,7 +508,9 @@ impl CargoAdapter {
                 glob(glob_str).with_context(|| format!("invalid member glob: {pattern}"))?
             {
                 if let Some(dir) = entry?.parent() {
-                    dirs.insert(dir.to_path_buf());
+                    if !is_excluded(dir) {
+                        dirs.insert(dir.to_path_buf());
+                    }
                 }
             }
         }
@@ -875,6 +908,28 @@ mod tests {
         let pkgs = CargoAdapter::new(root).discover_packages().unwrap();
         let names: Vec<_> = pkgs.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["a", "top"]);
+    }
+
+    #[test]
+    fn workspace_exclude_is_honoured_the_way_cargo_does() {
+        // A vendored or experimental crate under a member glob was offered for release although
+        // cargo itself does not consider it part of the workspace.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for name in ["a", "x", "kept"] {
+            write(
+                root.join(format!("crates/{name}/Cargo.toml")),
+                &format!("[package]\nname = \"{name}\"\nversion = \"1.0.0\"\n"),
+            );
+        }
+        write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/*\", \"crates/kept\"]\n\
+             exclude = [\"crates/x\", \"crates/kept\"]\n",
+        );
+        let pkgs = CargoAdapter::new(root).discover_packages().unwrap();
+        let names: Vec<_> = pkgs.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["a", "kept"], "a literal member wins over exclude");
     }
 
     #[test]
