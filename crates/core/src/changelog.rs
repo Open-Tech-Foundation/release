@@ -128,6 +128,22 @@ pub fn has_release_section(changelog_path: &Path, version: &str) -> Result<bool>
     }
 }
 
+/// Whether the changelog has a section for *any* version, i.e. something was released from it
+/// before. A missing changelog has none.
+pub fn has_any_release_section(changelog_path: &Path) -> Result<bool> {
+    match fs::read_to_string(changelog_path) {
+        Ok(content) => Ok(find_heading_section(&content, |line| {
+            heading_level(line) == Some(2)
+                && heading_text(line)
+                    .trim_start_matches(['[', 'v'])
+                    .starts_with(|c: char| c.is_ascii_digit())
+        })
+        .is_some()),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err).with_context(|| format!("reading {}", changelog_path.display())),
+    }
+}
+
 fn read(path: &Path) -> Result<String> {
     fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))
 }

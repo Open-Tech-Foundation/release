@@ -28,7 +28,9 @@ adheres to [Semantic Versioning](https://semver.org/). Work in progress lives un
   or not at all. `[discovery] npm` entries such as `./packages/*`, `packages/a/` and `!packages/b`
   were said to match nothing. Lockstep groups were warned about a shared legacy tag format, and
   packages that are never released about empty `ignore_paths`. A package that a `prepack`, `prepare`
-  or `prepublishOnly` hook builds was said to be published unbuilt.
+  or `prepublishOnly` hook builds was said to be published unbuilt. A package kept unreleased on
+  purpose failed the audit over a missing block or build command, though `publish` holds it back; that
+  is now a suggestion until its first release.
 - **`doctor` no longer calls a broken setup healthy.** It now warns when no workflow runs `publish`
   or `github-release` (`missing-workflow`), and when `release.toml` has a key nothing reads
   (`unknown-setting`), such as a misspelled `attest`.

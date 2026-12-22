@@ -740,6 +740,20 @@ fn tag_collisions(
     }
 }
 
+/// A package `release version` has never cut: still at the `0.0.0` sentinel, or with no version
+/// section in its changelog. `publish` holds such a package back, so a gap in its setup cannot ship
+/// anything yet and is only worth a reminder. An unreadable changelog counts as released, which
+/// keeps the stricter finding.
+fn never_released(config: &ReleaseConfig, root: &Path, d: &Discovered) -> bool {
+    d.pkg.version == crate::check::UNRELEASED_VERSION
+        || !crate::changelog::has_any_release_section(&changelog_path(
+            &config.changelog_layout(),
+            root,
+            d,
+        ))
+        .unwrap_or(true)
+}
+
 /// A released package with no block cannot be configured. What that costs depends on the package:
 /// one with a build script is published without being built, and one whose ecosystem has no publish
 /// job is not published at all. Anything else ships from the shared publish job as it is.
@@ -779,15 +793,27 @@ fn missing_blocks(
                  tag format or changelog would go.",
             )
         };
-        out.push(
-            Finding::new(
-                severity,
-                "missing-package-block",
+        let (severity, message) = if severity == Severity::Error && never_released(config, root, d)
+        {
+            (
+                Severity::Suggestion,
                 format!(
-                    "`{}` is released but has no `[[package]]` block. {cost}",
+                    "`{}` has not been released yet and has no `[[package]]` block. Add one before \
+                     its first release. {cost}",
                     d.pkg.name
                 ),
             )
+        } else {
+            (
+                severity,
+                format!(
+                    "`{}` is set to publish but has no `[[package]]` block. {cost}",
+                    d.pkg.name
+                ),
+            )
+        };
+        out.push(
+            Finding::new(severity, "missing-package-block", message)
             .about(&d.pkg.name)
             .fix("run `release config` → Ecosystems and confirm, which writes the missing blocks"),
         );
@@ -894,13 +920,21 @@ fn unbuilt_publishes(
         if !entry.command.trim().is_empty() || builds_on_publish(root, d) {
             continue;
         }
+        let (severity, when) = if never_released(config, root, d) {
+            (
+                Severity::Suggestion,
+                "its first release would be published without being built",
+            )
+        } else {
+            (Severity::Error, "it is published without ever being built")
+        };
         out.push(
             Finding::new(
-                Severity::Error,
+                severity,
                 "unbuilt-publish",
                 format!(
-                    "`{}` declares a build script but its block configures no build command, so it \
-                     is published without ever being built.",
+                    "`{}` declares a build script but its block configures no build command, so \
+                     {when}.",
                     d.pkg.name
                 ),
             )
@@ -1458,6 +1492,16 @@ mod tests {
             setup: None,
             env: Default::default(),
         }
+    }
+
+    /// A changelog `release version` has already cut a version in.
+    fn write_released_changelog(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(
+            dir.join("CHANGELOG.md"),
+            "# Changelog\n\n## [Unreleased]\n\n## [0.0.1] - 2026-01-01\n\n- x\n",
+        )
+        .unwrap();
     }
 
     fn codes(report: &Report, severity: Severity) -> Vec<&str> {
@@ -2201,6 +2245,8 @@ mod tests {
 
     #[test]
     fn flags_a_released_package_with_no_block_and_an_unbuilt_publish() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_released_changelog(&tmp.path().join("packages/driver"));
         let config = ReleaseConfig {
             tag_format: "{name}@{version}".to_string(),
             packages: vec![PackageEntry {
@@ -2222,7 +2268,7 @@ mod tests {
             ),
         ];
 
-        let report = audit(&config, &discovered, Path::new("/repo"));
+        let report = audit(&config, &discovered, tmp.path());
         let errors = codes(&report, Severity::Error);
         assert!(errors.contains(&"unbuilt-publish"), "{report:?}");
         assert!(
@@ -2332,6 +2378,8 @@ mod tests {
 
     #[test]
     fn a_missing_block_is_an_error_when_the_package_would_not_ship_right() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_released_changelog(&tmp.path().join("a"));
         let config = ReleaseConfig {
             tag_format: "{name}@{version}".to_string(),
             adapters: vec![Ecosystem::Npm, Ecosystem::Cargo],
@@ -2339,7 +2387,7 @@ mod tests {
         };
         let severity = |ecosystem, build| {
             let discovered = [found(ecosystem, pkg("a", "1.0.0", "a/manifest"), build)];
-            audit(&config, &discovered, Path::new("/repo"))
+            audit(&config, &discovered, tmp.path())
                 .findings
                 .iter()
                 .find(|f| f.code == "missing-package-block")
@@ -2353,9 +2401,55 @@ mod tests {
         assert_eq!(severity(Ecosystem::Cargo, None), error);
     }
 
+    /// ES-Runtime's drivers: in the repo, unreleased on purpose. `publish` holds them back, so
+    /// failing the audit over them claimed a problem that could not happen yet.
+    #[test]
+    fn an_unbuilt_package_is_an_error_only_once_it_has_been_released() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("a");
+        std::fs::create_dir_all(&dir).unwrap();
+        let unreleased = "# Changelog\n\n## [Unreleased]\n\n- first\n";
+        let cut = format!("{unreleased}\n## [0.1.0] - 2026-01-01\n\n- x\n");
+        for (version, changelog, severity) in [
+            ("0.0.0", Some(unreleased), Severity::Suggestion),
+            ("0.1.0", Some(unreleased), Severity::Suggestion),
+            ("0.1.0", None, Severity::Suggestion),
+            // A root changelog holds other packages' releases; the sentinel still decides.
+            ("0.0.0", Some(cut.as_str()), Severity::Suggestion),
+            ("0.1.0", Some(cut.as_str()), Severity::Error),
+            // Released before, and at a version not cut yet: the next release ships it unbuilt.
+            ("0.2.0", Some(cut.as_str()), Severity::Error),
+        ] {
+            let _ = std::fs::remove_file(dir.join("CHANGELOG.md"));
+            if let Some(text) = changelog {
+                std::fs::write(dir.join("CHANGELOG.md"), text).unwrap();
+            }
+            let discovered = [found(
+                Ecosystem::Npm,
+                pkg("a", version, "a/package.json"),
+                Some("npm run build"),
+            )];
+            for (packages, code) in [
+                (vec![], "missing-package-block"),
+                (vec![entry("a", Ecosystem::Npm)], "unbuilt-publish"),
+            ] {
+                let config = ReleaseConfig {
+                    packages,
+                    ..ReleaseConfig::default()
+                };
+                let report = audit(&config, &discovered, tmp.path());
+                assert!(
+                    codes(&report, severity).contains(&code),
+                    "{version} {changelog:?} {code}: {report:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_package_built_by_its_own_publish_hook_is_not_unbuilt() {
         let tmp = tempfile::tempdir().unwrap();
+        write_released_changelog(tmp.path());
         let mut config = ReleaseConfig::default();
         let discovered = [found(
             Ecosystem::Npm,
