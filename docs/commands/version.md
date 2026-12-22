@@ -24,7 +24,10 @@ Implemented in `crates/core/src/version.rs`.
    violation, **before mutating anything**. All violations are printed at once.
 3. **Parse `[Unreleased]`** from the configured changelog scope; flag packages with content as
    *pending*.
-4. **Prompt** — group pending packages by bump type: major, minor, then patch. Each group includes
+4. **Prompt** — group pending packages by bump type: first releases, major, minor, then patch. A
+   never-released package can ship the version in its manifest as it is, unless that is `0.0.0`: the
+   placeholder for "no version chosen yet" has to be bumped, and is never released only because a
+   dependency was. Each group includes
    a select-all option for the remaining packages, and each row shows the version the bump
    produces. Anything left unpicked falls through to an open-ended group that asks per package —
    for one already on a prerelease, whether to continue the channel, switch it, or graduate.

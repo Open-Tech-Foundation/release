@@ -1360,12 +1360,29 @@ impl TagFormats {
         self
     }
 
+    /// Set the legacy formats particular packages name for themselves.
+    pub fn with_package_legacy(mut self, legacy: HashMap<String, Vec<String>>) -> Self {
+        self.per_package_legacy = legacy;
+        self
+    }
+
     /// The format used to *write* this package's tag.
     pub fn for_package(&self, pkg_name: &str) -> &str {
         self.per_package
             .get(pkg_name)
             .map(String::as_str)
             .unwrap_or(&self.global)
+    }
+
+    /// Whether another package's own settings name `format`, so its tags are that package's history.
+    pub fn claimed_by_another(&self, format: &str, pkg_name: &str) -> bool {
+        self.per_package
+            .iter()
+            .any(|(name, f)| name != pkg_name && f == format)
+            || self
+                .per_package_legacy
+                .iter()
+                .any(|(name, all)| name != pkg_name && all.iter().any(|f| f == format))
     }
 
     /// The formats used to *read* this package's release history: its own format first, then the

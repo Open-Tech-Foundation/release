@@ -326,6 +326,12 @@ pub fn orchestrate_many(
             .collect();
         let graph = Graph::build(&ctx.packages)?;
         let mut bumps = graph.cascade(ctx.adapter, &selected_for_adapter)?;
+        // A package still at the placeholder version is released when someone picks its first
+        // version, not because a dependency moved.
+        bumps.retain(|name, _| {
+            selected_for_adapter.contains_key(name)
+                || by_name[name.as_str()].version != crate::check::UNRELEASED_VERSION
+        });
         // A never-released package ships its manifest version as-is. The cascade only knows that
         // a dependency moved and hands the dependent a patch, which would skip the version the
         // author wrote down (`0.1.0` -> `0.1.1`) — including for a dependent the user picked as
@@ -685,6 +691,9 @@ pub(crate) fn apply_bump(version: &str, bump: &Bump) -> Result<String> {
     match bump {
         // Validated by the parse above, then returned untouched: the point is to ship the version
         // the manifest already carries.
+        Bump::Initial if version == crate::check::UNRELEASED_VERSION => {
+            bail!("{version} means no version was chosen yet; pick Major, Minor or Patch")
+        }
         Bump::Initial => Ok(version.to_string()),
         Bump::Graduate => {
             if pre.is_none() {
@@ -1716,6 +1725,61 @@ mod tests {
                 ("core".to_string(), "1.0.0".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn a_placeholder_version_is_released_only_when_picked_and_never_as_it_is() {
+        let run = |bumps: &[(&str, Bump)]| {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            let core = test_pkg(root, "core");
+            let mut driver = test_pkg(root, "driver");
+            driver.version = "0.0.0".into();
+            driver.internal_deps.push(crate::adapter::InternalDep {
+                name: "core".into(),
+                kind: DepKind::Dep,
+                range: "1.0.0".into(),
+            });
+            let adapter = FakeVersionAdapter::with_packages(vec![core, driver]);
+            let prompt = ScriptedBumpPrompt {
+                bumps: bumps
+                    .iter()
+                    .map(|(name, bump)| (name.to_string(), bump.clone()))
+                    .collect(),
+            };
+            let config = crate::config::ReleaseConfig {
+                changelog_strategy: crate::config::ChangelogStrategy::Curated,
+                ..Default::default()
+            };
+            orchestrate_many(
+                &[&adapter],
+                &UntaggedRepo,
+                &FakeGit::new(),
+                &FakeForge {
+                    prs: RefCell::new(Vec::new()),
+                },
+                &prompt,
+                root,
+                "2026-12-22",
+                &VersionOptions::default(),
+                &config,
+                &crate::hooks::fakes::FakeHookRunner::new(),
+            )?;
+            let mut writes = adapter.writes.borrow().clone();
+            writes.sort();
+            Ok::<_, anyhow::Error>(writes)
+        };
+        let write = |name: &str, version: &str| (name.to_string(), version.to_string());
+
+        assert_eq!(
+            run(&[("core", Bump::Initial)]).unwrap(),
+            [write("core", "1.0.0")]
+        );
+        assert_eq!(
+            run(&[("core", Bump::Initial), ("driver", Bump::Minor)]).unwrap(),
+            [write("core", "1.0.0"), write("driver", "0.1.0")]
+        );
+        assert!(run(&[("driver", Bump::Initial)]).is_err());
     }
 
     /// A repo whose package shipped 0.13.0 on the stable line and is now mid-1.0 beta.

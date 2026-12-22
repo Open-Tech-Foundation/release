@@ -84,8 +84,8 @@ pub fn check_with_options(
 
         let history = opts.tag_formats.history_for(&pkg.name);
         let last_tag = repo.last_tag(&pkg.name, &history)?;
-        if last_tag.is_none() {
-            if let Some(orphan) = orphaned_history(repo, &pkg.name, &history)? {
+        if last_tag.is_none() && !never_cut(pkg) {
+            if let Some(orphan) = orphaned_history(repo, &pkg.name, &opts.tag_formats)? {
                 report.warnings.push(Warning {
                     package: pkg.name.clone(),
                     message: format!(
@@ -155,6 +155,14 @@ pub fn format_violations(violations: &[Violation]) -> String {
     out
 }
 
+/// Whether the package itself says it was never released: it sits at `0.0.0`, or its changelog has
+/// no version section. No changelog at all says nothing either way.
+fn never_cut(pkg: &Pkg) -> bool {
+    pkg.version == crate::check::UNRELEASED_VERSION
+        || (pkg.changelog_path.exists()
+            && !changelog::has_any_release_section(&pkg.changelog_path).unwrap_or(true))
+}
+
 /// A tag this package plainly has, written under a format the config no longer reads.
 ///
 /// Only consulted when the configured formats find nothing: a package with history is not
@@ -164,13 +172,22 @@ pub fn format_violations(violations: &[Violation]) -> String {
 fn orphaned_history(
     repo: &dyn RepoState,
     pkg_name: &str,
-    configured: &[String],
+    formats: &crate::config::TagFormats,
 ) -> Result<Option<String>> {
+    let configured = formats.history_for(pkg_name);
     for candidate in crate::config::COMMON_TAG_FORMATS {
         if configured.iter().any(|f| f == candidate) {
             continue;
         }
-        if let Some(tag) = repo.last_tag(pkg_name, &[(*candidate).to_string()])? {
+        let Some(tag) = repo.last_tag(pkg_name, &[(*candidate).to_string()])? else {
+            continue;
+        };
+        // A tag without a name says nothing about whose it is. When another package's settings
+        // name its format, it is that package's history; following the advice to read it here too
+        // would hand this package someone else's releases. Judged by the tag, not by `candidate`:
+        // `{version}` loosely matches a `v1.0.0` tag as well.
+        let format = orphan_format(&tag, pkg_name);
+        if format.contains("{name}") || !formats.claimed_by_another(&format, pkg_name) {
             return Ok(Some(tag));
         }
     }
@@ -348,6 +365,36 @@ mod tests {
 
         let report = check_with_options(&repo, &packages, &[], options("v{version}")).unwrap();
         assert!(report.warnings.is_empty(), "{report:?}");
+    }
+
+    /// One package moved off `v{version}` and says so. Its old tags are not its new siblings'.
+    #[test]
+    fn another_packages_old_tags_are_not_reported_as_this_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = TaggedRepo {
+            tags: vec!["v0.23.0".to_string()],
+        };
+        let warned = |pkg: Pkg, claimed: bool| {
+            let mut opts = options("{name}@{version}");
+            if claimed {
+                opts.tag_formats = opts.tag_formats.with_package_legacy(HashMap::from([(
+                    "es-runtime-cli".to_string(),
+                    vec!["v{version}".to_string()],
+                )]));
+            }
+            let report = check_with_options(&repo, &[pkg], &[], opts).unwrap();
+            !report.warnings.is_empty()
+        };
+        let sibling = || pkg(tmp.path(), "sibling", true, Some(WITH_NOTES));
+        assert!(warned(sibling(), false));
+        assert!(!warned(sibling(), true));
+
+        // Nobody claims the tags, but these packages were never released.
+        let mut placeholder = sibling();
+        placeholder.version = "0.0.0".to_string();
+        assert!(!warned(placeholder, false));
+        let new = "# Changelog\n\n## [Unreleased]\n\n### Added\n- y\n";
+        assert!(!warned(pkg(tmp.path(), "new", true, Some(new)), false));
     }
 
     const EMPTY: &str = "# Changelog\n\n## [Unreleased]\n\n## [1.0.0] - 2024-01-01\n- x\n";

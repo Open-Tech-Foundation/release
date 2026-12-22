@@ -60,6 +60,13 @@ adheres to [Semantic Versioning](https://semver.org/). Work in progress lives un
   sorted and reindented the whole file.
 - **`[workspace] exclude` is honoured in Cargo workspaces.** Excluded crates under a `members` glob
   were offered for release.
+- **`release version` no longer offers `0.0.0` as a first release.** `0.0.0` means no version was
+  chosen yet, but a never-released package at `0.0.0` was offered "as-is", and picking that would
+  have published `0.0.0`. It is now offered under Major, Minor and Patch (`0.0.0 -> 0.1.0`), and a
+  bumped dependency no longer pulls such a package into a release.
+- **A package is no longer told that another package's old tags are its own.** With `v{version}`
+  declared as one package's `legacy_tag_formats`, its never-released siblings were warned that their
+  history was hidden, and following that advice would have given them the wrong history.
 - **`rc.10` counts as later than `rc.9`.** Tags of one version's prereleases were compared as text,
   so the last release of a package could be read as an older one.
 - **A second release on the same day gets its own branch.** It reused `release/<date>`: the push was
