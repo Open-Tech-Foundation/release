@@ -24,6 +24,7 @@ adheres to [Semantic Versioning](https://semver.org/). Work in progress lives un
   it used to leave behind. A failed push keeps the release commit and says how to push it.
 - **`[workspace] exclude` is honoured in Cargo workspaces.** Excluded crates under a `members` glob
   were offered for release.
+- **`self-update` fails when the installer cannot be downloaded.** It reported a successful update.
 
 ## [0.46.0] - 2026-12-17
 
