@@ -92,6 +92,7 @@ impl AdapterFactory for CliAdapterFactory {
 
 /// Translate the generic `[[package]]` entries of a config into adapter inputs.
 fn generic_pkgs(config: &ReleaseConfig) -> Vec<GenericPkg> {
+    let tags = config.tag_formats();
     config
         .packages
         .iter()
@@ -105,6 +106,7 @@ fn generic_pkgs(config: &ReleaseConfig) -> Vec<GenericPkg> {
                     .clone()
                     .unwrap_or_else(|| DEFAULT_VERSION_FIELD.to_string()),
                 publish: p.publish.clone(),
+                tag_format: tags.for_package(&p.name).to_string(),
             })
         })
         .collect()

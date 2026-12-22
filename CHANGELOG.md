@@ -25,6 +25,12 @@ adheres to [Semantic Versioning](https://semver.org/). Work in progress lives un
 - **A tag shared by several packages is written after the last one is published.** It was written
   after the first, and `check` reads an existing tag as "released". If a later package failed, only
   re-running the failed jobs could ship it: any new run reported nothing to release.
+- **A generic package is not published twice.** Its adapter always looked for the tag
+  `name@version`, so under `v{version}` or any other `tag_format` it never saw that a version had
+  shipped, and ran the publish command again.
+- **Bumping a generic JSON manifest changes only the version.** A `version` field could rewrite the
+  first `version` in the file, whichever object it sat in, and a nested field such as `app.version`
+  sorted and reindented the whole file.
 - **`[workspace] exclude` is honoured in Cargo workspaces.** Excluded crates under a `members` glob
   were offered for release.
 - **`self-update` fails when the installer cannot be downloaded.** It reported a successful update.
