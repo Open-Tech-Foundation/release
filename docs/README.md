@@ -33,6 +33,7 @@ polyglot monorepos.
 | [commands/init.md](./commands/init.md) | Interactive setup: writes `release.toml`, generates `release.yml`. |
 | [commands/config.md](./commands/config.md) | Interactive editor for `release.toml`. |
 | [commands/doctor.md](./commands/doctor.md) | Read-only audit of the release setup — errors, warnings, suggestions. |
+| [commands/trust.md](./commands/trust.md) | Set up trusted publishing for every package at once. |
 | [commands/upgrade.md](./commands/upgrade.md) | Regenerate `release.yml` from `release.toml`. |
 | [commands/snapshot.md](./commands/snapshot.md) | Experimental hash-based CI snapshot releases. |
 | [commands/self-update.md](./commands/self-update.md) | Update the installed CLI from GitHub Releases. |

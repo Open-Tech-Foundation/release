@@ -869,21 +869,59 @@ fn registry_login(
     let has = |eco: Ecosystem| to_registry.iter().any(|d| d.ecosystem == eco);
     let (npm, cargo) = (has(Ecosystem::Npm), has(Ecosystem::Cargo));
 
+    let names = |eco: Ecosystem| {
+        let mut names: Vec<&str> = to_registry
+            .iter()
+            .filter(|d| d.ecosystem == eco)
+            .map(|d| d.pkg.name.as_str())
+            .collect();
+        names.sort_unstable();
+        names.join(", ")
+    };
+    let mut packages = Vec::new();
+    if npm {
+        packages.push(format!("npm: {}", names(Ecosystem::Npm)));
+    }
+    if cargo {
+        packages.push(format!("crates.io: {}", names(Ecosystem::Cargo)));
+    }
+    let packages = packages.join("; ");
+
     if !config.publish.trusted && (npm || cargo) {
-        let message = if npm {
-            "npm packages are published with a stored token. npm plans to end direct publishing \
-             with tokens that bypass 2FA on 2027-02-28; trusted publishing needs no token."
+        let count = to_registry
+            .iter()
+            .filter(|d| matches!(d.ecosystem, Ecosystem::Npm | Ecosystem::Cargo))
+            .count();
+        let deadline = if npm {
+            " npm plans to end direct publishing with tokens that bypass 2FA on 2027-02-28."
         } else {
-            "Crates are published with a stored token that does not expire by itself. Trusted \
-             publishing needs no token."
+            ""
         };
         out.push(
-            Finding::new(Severity::Suggestion, "token-publishing", message).fix(
-                "set `trusted = true` under `[publish]`, run `release upgrade`, and add this \
-                 workflow as a trusted publisher in each package's registry settings; see \
-                 docs/trusted-publishing.md",
+            Finding::new(
+                Severity::Suggestion,
+                "token-publishing",
+                format!(
+                    "{count} package(s) are published with a stored token ({packages}).{deadline} \
+                     Trusted publishing needs no token."
+                ),
+            )
+            .fix(
+                "run `release trust` after `release version`, before merging its PR: it sets up \
+                 all of them (`--dry-run` shows the plan)",
             ),
         );
+    }
+    if config.publish.trusted && (npm || cargo) {
+        // `doctor` asks no registry, so it can say what should be set up, not what is.
+        out.push(Finding::new(
+            Severity::Info,
+            "trusted-publishing",
+            format!(
+                "published without a token where the registry trusts this workflow, else with the \
+                 secret ({packages}). `release trust` sets up any that are missing."
+            ),
+        ));
     }
 
     let workflow = std::fs::read_to_string(root.join(".github/workflows/release.yml"));
@@ -898,7 +936,7 @@ fn registry_login(
                 "`publish.trusted` is on, but `release.yml` does not grant `id-token: write`, so \
                  publishing still uses the stored tokens.",
             )
-            .fix("run `release upgrade` and commit the regenerated workflow"),
+            .fix("run `release trust`, or `release upgrade`, and commit the regenerated workflow"),
         );
     }
 

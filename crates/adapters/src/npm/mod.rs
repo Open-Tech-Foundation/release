@@ -13,6 +13,7 @@
 //! - No `private:true` guard hack — asset packages are normal publishable packages.
 
 pub(crate) mod manifest;
+pub mod trust;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;

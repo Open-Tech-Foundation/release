@@ -57,7 +57,8 @@ Severity is about **consequence**, not confidence.
 | `empty-ignore-paths` | suggestion | One or more released packages have an empty `publish.ignore_paths` list, which does nothing. Reported once for all of them. |
 | `missing-workflow` | warning | No workflow in `.github/workflows` runs `release publish` or `release github-release`, so merging a release PR publishes nothing. Run `release upgrade`, unless something outside the repo publishes it. |
 | `unknown-setting` | warning | `release.toml` sets a key nothing reads, usually a misspelling. Loading ignores it, so the default stays in force. |
-| `token-publishing` | suggestion | Packages are published to npm or crates.io with a stored token. See [trusted-publishing.md](../trusted-publishing.md). |
+| `token-publishing` | suggestion | Lists the packages published to npm or crates.io with a stored token. [`release trust`](./trust.md) moves them all to trusted publishing. |
+| `trusted-publishing` | info | Lists the packages covered by `publish.trusted`. `doctor` asks no registry; `release trust --dry-run` does. |
 | `trusted-publishing-inactive` | warning | `publish.trusted` is on, but `release.yml` does not grant `id-token: write`, so the stored tokens are still used. Run `release upgrade`. |
 | `missing-repository` | warning | An npm package published with provenance (which trusted publishing from a public repo always adds) has no `repository` in its `package.json`. npm rejects it. |
 

@@ -1238,6 +1238,7 @@ dependencies = [
  "anstyle",
  "anyhow",
  "clap",
+ "inquire",
  "otf-release-adapters",
  "otf-release-core",
  "serde_json",

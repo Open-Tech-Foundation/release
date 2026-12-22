@@ -6,43 +6,41 @@ to the registry, and gets access that lasts for that one publish.
 npm plans to end direct publishing with tokens that bypass 2FA on **February 28, 2027**, so a repo
 that publishes to npm with `NPM_TOKEN` should move before then.
 
-## Turn it on
-
-1. In `release.toml`:
-
-   ```toml
-   [publish]
-   trusted = true
-   ```
-
-   or `release config` → Registry secrets → Trusted publishing.
-2. Run `release upgrade` and commit. The workflow now has `id-token: write`.
-3. Tell each registry to trust the workflow, once per package (below).
-4. Run `release doctor`.
-
-You can do step 3 a package at a time: one that is not set up yet still publishes with the secret.
-
-### npm
-
-On npmjs.com, open the package's settings → Trusted Publisher → GitHub Actions, enter the repository
-and `release.yml`, and allow **`npm publish`**. Or from a terminal, with a recent npm:
+## Set it up
 
 ```
-npm trust github <package> --repo <owner>/<repo> --file release.yml --allow-publish
+release version          # as usual: bump, changelog, release PR
+release trust            # before merging that PR
 ```
 
-- A new configuration expires unless something is published through it **within 2 days**, so do this
-  just before a release.
-- `package.json` needs a `repository` that names this GitHub repo. A trusted publish from a public
-  repo is always signed with provenance, and npm rejects it when the two differ.
-- GitHub-hosted runners only. The generated workflow uses Node 24, whose npm supports it.
+[`release trust`](./commands/trust.md) covers every package in the repo in one run. It sets
+`publish.trusted = true`, regenerates the workflow with `id-token: write`, and registers the workflow
+with npm and crates.io. Commit what it changed to the release PR, then merge.
 
-### crates.io
+You are asked for two things: npm's 2FA in the browser, once, and a crates.io token with the
+`trusted-publishing` scope.
 
-On crates.io, open the crate's Settings → Trusted Publishing → Add, and enter the repository and
-`release.yml`. `release` requests a separate 30-minute token for every publish attempt and revokes it
-afterwards. This needs `release` 0.47.0 or later in CI; an older pinned `otf_release_version` keeps
-using the secret.
+**Run it again** whenever packages are added, or when more of them are being released. It skips what is
+already set up, and a package that is not set up still publishes with the secret.
+
+### Why not all npm packages at once
+
+npm deletes a new setup unless that package is published through it **within 2 days**. So
+`release trust` sets up the npm packages whose version is waiting to be published, and lists the rest
+for their next release. crates.io has no such limit, so every crate is set up right away.
+
+If an npm setup did expire, remove it in the package's settings on npmjs.com (or with
+`npm trust list` and `npm trust revoke`), then run `release trust` again.
+
+### Requirements
+
+- npm 11.15 or later on your machine, and `origin` on github.com.
+- An npm package needs a `repository` in its `package.json` that names this GitHub repo. A trusted
+  publish from a public repo is always signed with provenance, and npm rejects it when the two
+  differ. `release doctor` reports packages without one.
+- GitHub-hosted runners, for npm.
+- `release` 0.47.0 or later in CI, for crates.io. An older pinned `otf_release_version` keeps using
+  the secret.
 
 ## The token is the fallback
 
@@ -53,6 +51,7 @@ delete the secrets; an absent one is simply empty.
 
 ## See also
 
+- [commands/trust.md](./commands/trust.md) — the command and its options.
 - [configuration.md](./configuration.md) — `publish.trusted`, `secrets`, `provenance`.
 - [npm](https://docs.npmjs.com/trusted-publishers) and
   [crates.io](https://crates.io/docs/trusted-publishing) documentation.

@@ -20,6 +20,7 @@ use otf_release_core::ui;
 use otf_release_core::{init, publish, upgrade, version};
 
 mod self_update;
+mod trust;
 
 /// Builds the concrete ecosystem adapters from `opentf-release-adapters`. The generic adapter is
 /// configured from `release.toml`'s generic `[[package]]` entries.
@@ -220,6 +221,19 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Set up trusted publishing (npm, crates.io) for every package at once: turn it on, update the
+    /// workflow, and register it with each registry. Safe to run again.
+    Trust {
+        /// Show what would be set up, and change nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Include npm packages that have no version waiting to be published.
+        #[arg(long)]
+        all: bool,
+        /// Do not ask for confirmation.
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
     /// Update release to the latest version.
     SelfUpdate,
 }
@@ -386,6 +400,34 @@ fn run() -> Result<()> {
                 )?;
             }
             Ok(())
+        }
+        Command::Trust { dry_run, all, yes } => {
+            let config = ReleaseConfig::load(&root)?;
+            let factory = CliAdapterFactory {
+                root: root.clone(),
+                generic: generic_pkgs(&config),
+                discovery: config.discovery.clone(),
+                provenance: provenance_names(&config),
+            };
+            let skip = config.build_only_names();
+            let mut packages = Vec::new();
+            for ecosystem in [Ecosystem::Npm, Ecosystem::Cargo] {
+                if config.adapters.contains(&ecosystem) {
+                    let found = factory.make(ecosystem).discover_packages()?;
+                    packages.extend(
+                        found
+                            .into_iter()
+                            .filter(|pkg| pkg.publishable && !skip.contains(&pkg.name))
+                            .map(|pkg| (ecosystem, pkg)),
+                    );
+                }
+            }
+            trust::run(
+                &root,
+                config,
+                packages,
+                &trust::Options { dry_run, all, yes },
+            )
         }
         Command::SelfUpdate => {
             self_update::run()?;

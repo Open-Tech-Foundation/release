@@ -57,9 +57,7 @@ impl TrustedPublisher {
             }
             delay *= 2;
         }
-        self.try_mint().map_err(|failure| match failure {
-            Failure::Transient(err) | Failure::Refused(err) => err,
-        })
+        self.try_mint().map_err(Failure::into_error)
     }
 
     fn try_mint(&self) -> std::result::Result<TemporaryToken, Failure> {
@@ -86,12 +84,114 @@ impl TrustedPublisher {
     }
 }
 
+/// crates.io's own settings for a crate: which workflows may publish it.
+pub struct CratesIo {
+    registry: String,
+}
+
+impl Default for CratesIo {
+    fn default() -> Self {
+        Self {
+            registry: "https://crates.io".to_string(),
+        }
+    }
+}
+
+impl CratesIo {
+    fn call(
+        &self,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        body: Option<serde_json::Value>,
+    ) -> std::result::Result<ureq::Response, Box<ureq::Error>> {
+        let mut request = ureq::AgentBuilder::new()
+            .timeout(TIMEOUT)
+            .build()
+            .request(method, &format!("{}/api/v1/{path}", self.registry))
+            .set("User-Agent", USER_AGENT);
+        if let Some(token) = token {
+            request = request.set("Authorization", token);
+        }
+        match body {
+            Some(body) => request.send_json(body),
+            None => request.call(),
+        }
+        .map_err(Box::new)
+    }
+
+    pub fn exists(&self, name: &str) -> Result<bool> {
+        match self.call("GET", &format!("crates/{name}"), None, None) {
+            Ok(_) => Ok(true),
+            Err(err) => match *err {
+                ureq::Error::Status(404, _) => Ok(false),
+                err => Err(Failure::from_http("crates.io", err).into_error()),
+            },
+        }
+    }
+
+    /// Let `workflow` in `repo` (`owner/name`) publish `name`. `false` when it already may.
+    /// `token` needs the `trusted-publishing` scope; crates.io refuses older, unscoped ones.
+    pub fn ensure_trusted(
+        &self,
+        token: &str,
+        name: &str,
+        repo: &str,
+        workflow: &str,
+    ) -> Result<bool> {
+        const CONFIGS: &str = "trusted_publishing/github_configs";
+        let failed = |err: Box<ureq::Error>| Failure::from_http("crates.io", *err).into_error();
+        let (owner, repo) = repo
+            .split_once('/')
+            .context("repository is not owner/name")?;
+
+        let query = format!("{CONFIGS}?crate={name}");
+        let listed: serde_json::Value = self
+            .call("GET", &query, Some(token), None)
+            .map_err(failed)?
+            .into_json()?;
+        let is = |config: &serde_json::Value, key: &str, value: &str| {
+            config[key]
+                .as_str()
+                .is_some_and(|v| v.eq_ignore_ascii_case(value))
+        };
+        // One tied to a GitHub environment does not match: the generated workflow names none.
+        let trusted = listed["github_configs"].as_array().is_some_and(|all| {
+            all.iter().any(|c| {
+                is(c, "repository_owner", owner)
+                    && is(c, "repository_name", repo)
+                    && c["workflow_filename"] == workflow
+                    && c["environment"].is_null()
+            })
+        });
+        if trusted {
+            return Ok(false);
+        }
+        let config = serde_json::json!({ "github_config": {
+            "crate": name,
+            "repository_owner": owner,
+            "repository_name": repo,
+            "workflow_filename": workflow,
+            "environment": null,
+        }});
+        self.call("POST", CONFIGS, Some(token), Some(config))
+            .map_err(failed)?;
+        Ok(true)
+    }
+}
+
 enum Failure {
     Transient(anyhow::Error),
     Refused(anyhow::Error),
 }
 
 impl Failure {
+    fn into_error(self) -> anyhow::Error {
+        match self {
+            Self::Transient(err) | Self::Refused(err) => err,
+        }
+    }
+
     fn from_http(what: &str, err: ureq::Error) -> Self {
         match err {
             ureq::Error::Status(status, response) => {
@@ -353,6 +453,45 @@ mod tests {
             "{out:?}"
         );
         assert_eq!(tokens, ["tmp"]);
+    }
+
+    #[test]
+    fn a_crate_is_set_up_once_and_only_for_this_workflow() {
+        let ensure = |answers| {
+            let (registry, log) = server(answers);
+            let result =
+                CratesIo { registry }.ensure_trusted("cio", "a", "Org/repo", "release.yml");
+            let requests = log.lock().unwrap().clone();
+            (result, requests)
+        };
+        const OTHERS: &str = r#"{"github_configs":[
+            {"repository_owner":"Org","repository_name":"old","workflow_filename":"release.yml","environment":null},
+            {"repository_owner":"Org","repository_name":"repo","workflow_filename":"release.yml","environment":"prod"}]}"#;
+        const OURS: &str = r#"{"github_configs":[
+            {"repository_owner":"org","repository_name":"repo","workflow_filename":"release.yml","environment":null}]}"#;
+
+        let (added, requests) = ensure(vec![(200, OTHERS), (200, "{}")]);
+        assert!(added.unwrap());
+        assert_eq!(
+            requests[0],
+            "GET /api/v1/trusted_publishing/github_configs?crate=a | cio | "
+        );
+        let (head, body) = requests[1].rsplit_once(" | ").unwrap();
+        assert_eq!(head, "POST /api/v1/trusted_publishing/github_configs | cio");
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(
+            body["github_config"],
+            serde_json::json!({ "crate": "a", "repository_owner": "Org", "repository_name": "repo",
+                "workflow_filename": "release.yml", "environment": null })
+        );
+
+        let (added, requests) = ensure(vec![(200, OURS)]);
+        assert!(!added.unwrap());
+        assert_eq!(requests.len(), 1);
+
+        let refused = r#"{"errors":[{"detail":"You are not an owner of this crate"}]}"#;
+        let err = ensure(vec![(400, refused)]).0.unwrap_err().to_string();
+        assert!(err.contains("not an owner"), "{err}");
     }
 
     #[test]

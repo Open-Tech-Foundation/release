@@ -13,10 +13,14 @@ adheres to [Semantic Versioning](https://semver.org/). Work in progress lives un
 - **Trusted publishing to npm and crates.io.** With `trusted = true` under `[publish]`, the workflow
   publishes with its own identity instead of a stored token. npm plans to end direct publishing with
   tokens that bypass 2FA on February 28, 2027. The secrets remain as the fallback, used for packages
-  not set up yet and for a first version, which registries do not accept any other way. Each package
-  must be told to trust the workflow once: see
-  [trusted-publishing.md](docs/trusted-publishing.md). `doctor` points out repos still on tokens,
-  a workflow without the needed permission, and npm packages with no `repository` field.
+  not set up yet and for a first version, which registries do not accept any other way. See
+  [trusted-publishing.md](docs/trusted-publishing.md).
+- **`release trust` sets up trusted publishing for every package in one run.** It turns the setting
+  on, regenerates the workflow, and registers it with npm and crates.io, asking for 2FA once. npm
+  deletes a setup that is not used within 2 days, so npm packages with nothing to publish are left for
+  their next release. Running it again skips what is done. `doctor` lists the packages still on
+  tokens, and reports a workflow without the needed permission and npm packages with no `repository`
+  field.
 
 ### Fixed
 
