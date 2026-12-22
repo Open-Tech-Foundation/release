@@ -63,7 +63,8 @@ adheres to [Semantic Versioning](https://semver.org/). Work in progress lives un
 - **`release version` no longer offers `0.0.0` as a first release.** `0.0.0` means no version was
   chosen yet, but a never-released package at `0.0.0` was offered "as-is", and picking that would
   have published `0.0.0`. It is now offered under Major, Minor and Patch (`0.0.0 -> 0.1.0`), and a
-  bumped dependency no longer pulls such a package into a release.
+  bumped dependency no longer pulls such a package into a release. `publish` refuses `0.0.0` too, and
+  `doctor` reports a `0.0.0` release that was already cut (`placeholder-release`).
 - **A package is no longer told that another package's old tags are its own.** With `v{version}`
   declared as one package's `legacy_tag_formats`, its never-released siblings were warned that their
   history was hidden, and following that advice would have given them the wrong history.

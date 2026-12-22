@@ -173,6 +173,7 @@ pub fn audit(config: &ReleaseConfig, discovered: &[Discovered], root: &Path) -> 
     tool_pin(config, &mut findings);
     supply_chain(config, &released, root, &mut findings);
     registry_login(config, &released, root, &mut findings);
+    placeholder_releases(config, &released, root, &mut findings);
     facts(config, &released, &mut findings);
 
     let mut report = Report { findings };
@@ -753,6 +754,41 @@ fn never_released(config: &ReleaseConfig, root: &Path, d: &Discovered) -> bool {
             d,
         ))
         .unwrap_or(true)
+}
+
+/// A release cut as `0.0.0`. Its notes sit under a version `publish` refuses, and no longer under
+/// `[Unreleased]`, so `version` does not offer the package either: it is stuck.
+fn placeholder_releases(
+    config: &ReleaseConfig,
+    released: &[&Discovered],
+    root: &Path,
+    out: &mut Vec<Finding>,
+) {
+    let placeholder = crate::check::UNRELEASED_VERSION;
+    let layout = config.changelog_layout();
+    for d in released.iter().filter(|d| d.pkg.version == placeholder) {
+        let changelog = changelog_path(&layout, root, d);
+        if crate::changelog::has_release_section(&changelog, placeholder).unwrap_or(false) {
+            out.push(
+                Finding::new(
+                    Severity::Error,
+                    "placeholder-release",
+                    format!(
+                        "`{}` was cut as {placeholder}, which means \"no version chosen yet\" and \
+                         is never published.",
+                        d.pkg.name
+                    ),
+                )
+                .about(&d.pkg.name)
+                .fix(format!(
+                    "in {}, move the notes under `## [{placeholder}]` back to `## [Unreleased]` \
+                     and delete that heading; then run `release version` and pick Major, Minor or \
+                     Patch",
+                    rel(root, &changelog)
+                )),
+            );
+        }
+    }
 }
 
 /// A released package with no block cannot be configured. What that costs depends on the package:
@@ -1449,6 +1485,12 @@ fn facts(config: &ReleaseConfig, released: &[&Discovered], out: &mut Vec<Finding
                 Some(_) => "publish",
                 None => "publish (no block)",
             };
+            if d.pkg.version == crate::check::UNRELEASED_VERSION {
+                return format!(
+                    "{} has no version yet ({}); its first `release version` picks one ({mode})",
+                    d.pkg.name, d.pkg.version
+                );
+            }
             format!("{} {} → {tag} ({mode})", d.pkg.name, d.pkg.version)
         })
         .collect();
@@ -2600,6 +2642,47 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_placeholder_version_is_normal_until_a_release_was_cut_for_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("a");
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = ReleaseConfig {
+            packages: vec![entry("a", Ecosystem::Npm)],
+            ..ReleaseConfig::default()
+        };
+        let discovered = [found(
+            Ecosystem::Npm,
+            pkg("a", "0.0.0", "a/package.json"),
+            None,
+        )];
+        let audit_with = |changelog: &str| {
+            std::fs::write(dir.join("CHANGELOG.md"), changelog).unwrap();
+            audit(&config, &discovered, tmp.path())
+        };
+
+        let waiting = audit_with("# Changelog\n\n## [Unreleased]\n\n- first\n");
+        assert!(!waiting.has_errors(), "{waiting:?}");
+        let line = waiting
+            .findings
+            .iter()
+            .find(|f| f.code == "package")
+            .unwrap();
+        assert!(line.message.contains("no version yet"), "{line:?}");
+        assert!(!line.message.contains('→'), "{line:?}");
+
+        let cut =
+            audit_with("# Changelog\n\n## [Unreleased]\n\n## [0.0.0] - 2026-12-22\n\n- first\n");
+        let error = cut
+            .findings
+            .iter()
+            .find(|f| f.code == "placeholder-release")
+            .unwrap();
+        assert_eq!(error.severity, Severity::Error);
+        assert!(error.message.starts_with("`a` "), "{error:?}");
+        assert!(error.fix.as_ref().unwrap().contains("a/CHANGELOG.md"));
     }
 
     #[test]

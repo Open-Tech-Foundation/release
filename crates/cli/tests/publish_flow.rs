@@ -611,6 +611,15 @@ fn a_package_that_never_went_through_version_is_not_published() {
         root.join("packages/fresh/CHANGELOG.md"),
         "# Changelog\n\n## [Unreleased]\n\n- work in progress\n",
     );
+    // `0.0.0` is no version to ship, even when a changelog section was cut for it.
+    write(
+        root.join("packages/placeholder/package.json"),
+        "{\n  \"name\": \"@x/placeholder\",\n  \"version\": \"0.0.0\"\n}\n",
+    );
+    write(
+        root.join("packages/placeholder/CHANGELOG.md"),
+        "# Changelog\n\n## [Unreleased]\n\n## [0.0.0] - 2024-01-01\n- notes\n",
+    );
 
     let runner = PubRunner::new(&[]);
     let adapter = NpmAdapter::with_runner(root, Box::new(runner.clone()));

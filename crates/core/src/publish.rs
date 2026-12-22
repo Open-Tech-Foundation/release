@@ -135,6 +135,13 @@ struct TagMember<'a> {
     tag: String,
 }
 
+/// Whether `release version` cut the version in the manifest. `0.0.0` never counts: it means no
+/// version was chosen yet, whatever the changelog says, and a registry never takes a version back.
+fn was_cut(pkg: &crate::adapter::Pkg) -> Result<bool> {
+    Ok(pkg.version != crate::check::UNRELEASED_VERSION
+        && changelog::has_release_section(&pkg.changelog_path, &pkg.version)?)
+}
+
 /// Packages other than `name` that `tag` also stands for and that have not shipped yet. A package
 /// this run handles is answered by `shipped`; one left to another job (`--package`) is looked up at
 /// its registry, so the job that ships last writes the tag.
@@ -163,9 +170,7 @@ fn waiting_on(
             continue;
         }
         // `version` never cut it, so nothing is going to publish it and the tag must not wait.
-        if require_release_section
-            && !changelog::has_release_section(&pkg.changelog_path, &pkg.version)?
-        {
+        if require_release_section && !was_cut(pkg)? {
             continue;
         }
         if !member.adapter.is_published(pkg, &pkg.version)? {
@@ -260,9 +265,7 @@ pub fn orchestrate_many(
             if published && tagged {
                 continue;
             }
-            if opts.require_release_section
-                && !changelog::has_release_section(&pkg.changelog_path, &pkg.version)?
-            {
+            if opts.require_release_section && !was_cut(pkg)? {
                 unversioned.push(format!("{}@{}", pkg.name, pkg.version));
                 held_back.insert(pkg.name.clone());
                 continue;
@@ -281,7 +284,10 @@ pub fn orchestrate_many(
     }
 
     if !unversioned.is_empty() {
-        ui::warn("Not released: no dated changelog section, so `release version` never cut it.");
+        ui::warn(
+            "Not released: still at 0.0.0, or no dated changelog section, so `release version` \
+             never cut it.",
+        );
         for name in &unversioned {
             ui::detail(name);
         }
