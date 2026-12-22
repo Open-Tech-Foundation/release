@@ -433,7 +433,7 @@ pub fn orchestrate_many(
     let release_branch = if in_place {
         branch.clone()
     } else {
-        let release_branch = format!("release/{today}");
+        let release_branch = free_release_branch(git, today)?;
         git.create_branch(&release_branch)?;
         release_branch
     };
@@ -526,12 +526,12 @@ pub fn orchestrate_many(
     let commit_title = match applied {
         Ok(Some(title)) => title,
         Ok(None) => {
-            discard_release_edits(git, &branch, in_place)?;
+            discard_release_edits(git, &branch, &release_branch)?;
             ui::info("Cancelled. Generated release changes were discarded.");
             return Ok(());
         }
         Err(err) => {
-            return Err(match discard_release_edits(git, &branch, in_place) {
+            return Err(match discard_release_edits(git, &branch, &release_branch) {
                 Ok(()) => err.context(format!(
                     "release failed and was undone: `{branch}` is as it was, nothing was committed"
                 )),
@@ -595,12 +595,14 @@ pub fn orchestrate_many(
 
 /// Throw away uncommitted release edits and return to `branch`. Staging first makes the reset take
 /// new files (a first changelog, a new lockfile) with it; the run only starts from a clean tree, so
-/// they are the release's own.
-fn discard_release_edits(git: &dyn GitOps, branch: &str, in_place: bool) -> Result<()> {
+/// they are the release's own. The release branch this run created goes too: it holds nothing, and
+/// left behind it would push the next run on to a `-2` name.
+fn discard_release_edits(git: &dyn GitOps, branch: &str, release_branch: &str) -> Result<()> {
     git.add_all()?;
     git.reset_hard()?;
-    if !in_place {
+    if release_branch != branch {
         git.checkout_branch(branch)?;
+        let _ = git.delete_local_branch(release_branch); // cosmetic: the undo itself is done
     }
     Ok(())
 }
@@ -754,6 +756,19 @@ fn unreleased_is_empty(changelog_path: &Path) -> Result<bool> {
     Ok(changelog::parse_unreleased(changelog_path)?.is_empty())
 }
 
+/// `release/<date>`, or `release/<date>-2`, `-3`… when an earlier release that day still holds the
+/// name: its PR is open, or its push failed and the branch has the only copy of the commit.
+fn free_release_branch(git: &dyn GitOps, today: &str) -> Result<String> {
+    let base = format!("release/{today}");
+    let mut name = base.clone();
+    let mut n = 2;
+    while git.branch_exists(&name)? {
+        name = format!("{base}-{n}");
+        n += 1;
+    }
+    Ok(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -903,6 +918,10 @@ mod tests {
 
         fn current_branch(&self) -> Result<String> {
             Ok(self.branch.borrow().clone())
+        }
+
+        fn branch_exists(&self, name: &str) -> Result<bool> {
+            Ok(self.created.borrow().iter().any(|b| b == name))
         }
 
         fn create_branch(&self, name: &str) -> Result<()> {
@@ -1357,6 +1376,19 @@ mod tests {
             &config,
             &crate::hooks::fakes::FakeHookRunner::new(),
         )
+    }
+
+    /// `create_branch` resets a branch that exists, so reusing the day's name dropped a release
+    /// commit whose push had failed, and pushing over an open PR's branch was rejected.
+    #[test]
+    fn a_second_release_on_one_day_gets_its_own_branch() {
+        let git = FakeGit::new();
+        let name = || free_release_branch(&git, "2026-06-28").unwrap();
+        assert_eq!(name(), "release/2026-06-28");
+        git.create_branch("release/2026-06-28").unwrap();
+        assert_eq!(name(), "release/2026-06-28-2");
+        git.create_branch("release/2026-06-28-2").unwrap();
+        assert_eq!(name(), "release/2026-06-28-3");
     }
 
     #[test]

@@ -172,6 +172,7 @@ impl Fixture {
         let root = self.root();
         assert_eq!(git(root, &["status", "--porcelain"]), "", "tree is clean");
         assert_eq!(git(root, &["rev-parse", "--abbrev-ref", "HEAD"]), branch);
+        assert_eq!(git(root, &["branch", "--list", "release/*"]), "");
         assert_eq!(git(root, &["rev-parse", "HEAD"]), self.head);
         assert!(
             !root.join("package-lock.json").exists(),

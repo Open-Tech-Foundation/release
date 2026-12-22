@@ -42,7 +42,8 @@ Implemented in `crates/core/src/version.rs`.
 7. **Plan** — render the computed version and range changes. `--dry-run` stops here and writes
    nothing.
 8. **Branch** — assert a clean working tree and a checked-out branch (not a detached HEAD).
-   - On the default branch: `git checkout -B release/<date>`. Release changes are **never**
+   - On the default branch: a new `release/<date>` (`release/<date>-2` when an earlier
+     release that day still holds the name, locally or on `origin`). Release changes are **never**
      committed onto `main` directly (CI publish triggers on `main`).
    - On any other branch (a feature branch): version **in place**. The release commit lands on
      that branch, so the feature and its version bump merge together.
@@ -115,7 +116,7 @@ manifest may legitimately run ahead of its last tag, and a tag must never pull a
 - If the user cancels at the final confirmation, generated release changes are discarded.
 - If a step fails before the release commit exists (a manifest write, the lockfile refresh, a
   `post_version` hook, a git commit hook), the edits are undone and the original branch is checked
-  out again. An empty local `release/<date>` branch may remain; the next run reuses it. What a hook
+  out again, with the release branch it created removed. What a hook
   did outside the git tree, or to ignored files, is not undone, and neither is a run killed by
   Ctrl+C.
 - If the push fails, the reviewed release commit is kept and the error says how to push it.

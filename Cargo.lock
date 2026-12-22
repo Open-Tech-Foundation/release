@@ -1271,6 +1271,7 @@ dependencies = [
  "glob",
  "inquire",
  "ratatui",
+ "semver",
  "serde",
  "serde_ignored",
  "serde_json",

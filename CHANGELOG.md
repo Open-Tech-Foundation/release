@@ -45,6 +45,11 @@ adheres to [Semantic Versioning](https://semver.org/). Work in progress lives un
   sorted and reindented the whole file.
 - **`[workspace] exclude` is honoured in Cargo workspaces.** Excluded crates under a `members` glob
   were offered for release.
+- **`rc.10` counts as later than `rc.9`.** Tags of one version's prereleases were compared as text,
+  so the last release of a package could be read as an older one.
+- **A second release on the same day gets its own branch.** It reused `release/<date>`: the push was
+  rejected while the first PR was open, and a release commit that had failed to push was discarded.
+  The next one is now `release/<date>-2`.
 - **`self-update` fails when the installer cannot be downloaded.** It reported a successful update.
 
 ## [0.46.0] - 2026-12-17
