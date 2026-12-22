@@ -906,6 +906,7 @@ pub fn orchestrate(
         hooks: crate::config::Hooks::default(),
         setup,
         publish: crate::config::PublishConfig {
+            trusted: false,
             ignore_paths: publish_ignore_paths_seed(&publishable, &packages, &ecosystem_of),
         },
         secrets: crate::config::Secrets::default(),
@@ -1275,7 +1276,9 @@ fn render_workflow_with_npm_install(config: &ReleaseConfig, npm: &NpmInstall) ->
             .packages
             .iter()
             .any(|p| p.adapter == Ecosystem::Npm && p.provenance);
-        if jsr_publishes || attests || npm_provenance {
+        // Trusted publishing to npm and crates.io is a login with that same identity.
+        let trusted = config.publish.trusted && (npm_enabled || cargo_publishes);
+        if jsr_publishes || attests || npm_provenance || trusted {
             s.push_str("  id-token: write\n");
         }
         if attests {
@@ -3266,6 +3269,33 @@ pub(crate) mod tests {
         };
         let out = render_workflow(&config);
         assert!(out.contains("  id-token: write\n"), "{out}");
+    }
+
+    /// The secrets stay: a package's first version can only be published with a token.
+    #[test]
+    fn trusted_publishing_grants_the_oidc_scope_and_keeps_the_fallback_secrets() {
+        for adapter in [Ecosystem::Npm, Ecosystem::Cargo] {
+            let mut config = ReleaseConfig {
+                adapters: vec![adapter],
+                packages: vec![PackageEntry {
+                    adapter,
+                    mode: Mode::Publish,
+                    matrix: false,
+                    targets: Vec::new(),
+                    ..cargo_build_only("lib")
+                }],
+                ..ReleaseConfig::default()
+            };
+            assert!(!render_workflow(&config).contains("id-token"));
+            config.publish.trusted = true;
+            let out = render_workflow(&config);
+            assert!(out.contains("  id-token: write\n"), "{out}");
+            let secret = match adapter {
+                Ecosystem::Npm => "secrets.NPM_TOKEN",
+                _ => "secrets.CARGO_REGISTRY_TOKEN",
+            };
+            assert!(out.contains(secret), "{out}");
+        }
     }
 
     /// A matrix package's setup runs on the host, before `release build`, so an installer that

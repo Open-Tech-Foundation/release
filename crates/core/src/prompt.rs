@@ -33,6 +33,12 @@ impl Candidate<'_> {
         self.pkg.version.contains('-')
     }
 
+    /// Whether the manifest's version can be its first release as it is. `0.0.0` cannot: it is the
+    /// placeholder for "no version chosen yet", so such a package picks a bump like any other.
+    pub fn can_ship_as_is(&self) -> bool {
+        self.first_release && self.pkg.version != crate::check::UNRELEASED_VERSION
+    }
+
     /// The version a stable (Major/Minor/Patch) bump is computed from. Only a package mid-prerelease
     /// reads the tag: for everything else the manifest is the head, which keeps a package whose
     /// manifest legitimately runs ahead of its last tag from regressing.
@@ -74,7 +80,7 @@ impl Prompt for StdinPrompt {
         let unreleased: Vec<&Candidate> = remaining
             .iter()
             .copied()
-            .filter(|c| c.first_release)
+            .filter(|c| c.can_ship_as_is())
             .collect();
         if !unreleased.is_empty() {
             let label = "Initial releases — publish the current version as-is";
@@ -312,6 +318,21 @@ mod tests {
             candidate_line(&cand, Some(&Bump::Initial)).unwrap(),
             "@opentf/std  0.1.0 (first release)"
         );
+    }
+
+    #[test]
+    fn the_placeholder_version_is_not_offered_as_a_first_release() {
+        let as_is = |version, first_release| {
+            Candidate {
+                pkg: &pkg_at(version),
+                stable_base: None,
+                first_release,
+            }
+            .can_ship_as_is()
+        };
+        assert!(as_is("0.1.0", true));
+        assert!(!as_is("0.0.0", true));
+        assert!(!as_is("0.1.0", false));
     }
 
     #[test]

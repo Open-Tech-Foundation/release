@@ -12,14 +12,17 @@ a release PR, and a publish/release workflow scaffold. Implemented in
 
 - **Version** lives in a manifest you name — `manifest` (e.g. `deno.json`) and `version_field`
   (defaults to `version`). The adapter reads it (this is the **git-tag source**) and bumps it
-  **in place** with a targeted text replace, preserving the file's formatting. Works for any
-  `"version": "x.y.z"` (JSON) or `version = "x.y.z"` (TOML) style manifest.
+  **in place**, preserving the file's formatting. Works for any `"version": "x.y.z"` (JSON) or
+  `version = "x.y.z"` (TOML) style manifest. A nested field is named by its path, such as
+  `app.version`; only that field is rewritten.
   For a root `Cargo.toml`, the legacy `version_field = "version"` setting also reads/writes
   `[package].version` or `[workspace.package].version`; explicit paths such as
   `workspace.package.version` work too.
 - **Publish** is an optional shell command — `publish` (e.g. `npx jsr publish`). When set, the
   package is `publish` mode and ships through `release publish`, which runs your command and
-  then tags + creates the GitHub Release. When omitted, the package is `build-only`.
+  then tags + creates the GitHub Release. When omitted, the package is `build-only`. There is no
+  registry to ask, so a version counts as published when its tag, rendered from the package's
+  `tag_format`, exists.
 - **Build** is optional — `command` + `artifacts`, like any other adapter, for staging files.
 - **No dependency graph or ranges** — those trait methods are no-ops.
 - **Lockfile** is normally a no-op. If a generic package versions a root `Cargo.toml` and

@@ -38,6 +38,7 @@ const LABEL_WIDTH: usize = 26;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Field {
     ToolVersion,
+    TrustedPublishing,
     NpmSecret,
     CargoSecret,
     DiscoveryNpm,
@@ -362,6 +363,12 @@ fn settings_entries(config: &ReleaseConfig, new_packages: &[String]) -> Vec<Entr
         "version of release installed by generated workflows; blank uses the generating version",
     ));
     out.push(Entry::Header("Registry secrets".into()));
+    out.push(row(
+        "Trusted publishing",
+        yes_no(config.publish.trusted),
+        Field::TrustedPublishing,
+        "publish to npm and crates.io without a token; the secrets below become the fallback",
+    ));
     out.push(row(
         "npm token secret",
         config.secrets.npm.clone(),
@@ -1221,6 +1228,12 @@ fn open_editor(app: &mut App) -> Result<()> {
             "Tool version (blank uses the generating version)",
             config.otf_release_version.as_deref().unwrap_or(""),
             row.field.clone(),
+        ),
+        Field::TrustedPublishing => choice(
+            "Use trusted publishing for npm and crates.io?",
+            vec!["yes".into(), "no".into()],
+            &yes_no(config.publish.trusted),
+            Field::TrustedPublishing,
         ),
         Field::NpmSecret => text(
             "npm token secret name",
@@ -2173,6 +2186,12 @@ fn apply_choice(app: &mut App, field: Field, picked: String) -> Result<()> {
         | Field::PkgAttest
         | Field::PkgProvenance
         | Field::PkgTagFormat => return apply_package_choice(app, field, picked),
+        Field::TrustedPublishing => {
+            app.config.publish.trusted = picked == "yes";
+            app.save()?;
+            app.status = Some("Run `release upgrade` to update the workflow permissions".into());
+            return Ok(());
+        }
         _ => return Ok(()),
     }
     app.save()
@@ -3231,6 +3250,35 @@ mod tests {
     }
 
     #[test]
+    fn trusted_publishing_toggle_saves_next_to_ignore_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let mut cfg = config();
+        cfg.publish
+            .ignore_paths
+            .insert("@x/sdk".into(), vec!["**/*.md".into()]);
+        cfg.save(root.path()).unwrap();
+        let mut app = App {
+            root: root.path().to_path_buf(),
+            factory: &EmptyDiscovery,
+            config: cfg,
+            view: View::Settings,
+            cursor: 0,
+            scroll: 0,
+            modal: None,
+            status: None,
+            new_packages: Vec::new(),
+        };
+        for enabled in [true, false] {
+            let picked = if enabled { "yes" } else { "no" };
+            apply_choice(&mut app, Field::TrustedPublishing, picked.into()).unwrap();
+            assert_eq!(value_of(&app.entries(), "Trusted publishing"), picked);
+            let saved = ReleaseConfig::load(root.path()).unwrap();
+            assert_eq!(saved.publish.trusted, enabled);
+            assert_eq!(saved.publish.ignore_paths["@x/sdk"], ["**/*.md"]);
+        }
+    }
+
+    #[test]
     fn provenance_toggle_is_only_shown_for_npm_publish_packages() {
         for (adapter, mode, visible) in [
             (Ecosystem::Npm, Mode::Publish, true),
@@ -3431,7 +3479,7 @@ mod tests {
             ("Target", "name arch triple runner stage_as ext cross vm"),
             ("Setup", "uses with run targets jobs"),
             ("Hooks", "pre_version post_version pre_publish post_publish"),
-            ("Secrets", "npm cargo"), ("PublishConfig", "ignore_paths"), ("Discovery", "npm"),
+            ("Secrets", "npm cargo"), ("PublishConfig", "ignore_paths trusted"), ("Discovery", "npm"),
         ] {
             let declaration = schema.split(&format!("pub struct {structure} {{")).nth(1).unwrap().split("\n}").next().unwrap();
             let mut actual = declaration.lines().filter_map(|line| line.trim().strip_prefix("pub ").and_then(|line| line.split_once(':').map(|(name,_)| name.to_string()))).collect::<Vec<_>>();

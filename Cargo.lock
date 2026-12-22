@@ -1232,12 +1232,13 @@ dependencies = [
 
 [[package]]
 name = "otf-release"
-version = "0.46.0"
+version = "0.47.0"
 dependencies = [
  "anstream",
  "anstyle",
  "anyhow",
  "clap",
+ "inquire",
  "otf-release-adapters",
  "otf-release-core",
  "serde_json",
@@ -1247,11 +1248,12 @@ dependencies = [
 
 [[package]]
 name = "otf-release-adapters"
-version = "0.46.0"
+version = "0.47.0"
 dependencies = [
  "anyhow",
  "glob",
  "otf-release-core",
+ "semver",
  "serde_json",
  "tempfile",
  "toml_edit",
@@ -1260,7 +1262,7 @@ dependencies = [
 
 [[package]]
 name = "otf-release-core"
-version = "0.46.0"
+version = "0.47.0"
 dependencies = [
  "anstream",
  "anstyle",
@@ -1270,7 +1272,9 @@ dependencies = [
  "glob",
  "inquire",
  "ratatui",
+ "semver",
  "serde",
+ "serde_ignored",
  "serde_json",
  "sha2",
  "tar",
@@ -1763,6 +1767,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.118",
+]
+
+[[package]]
+name = "serde_ignored"
+version = "0.1.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "115dffd5f3853e06e746965a20dcbae6ee747ae30b543d91b0e089668bb07798"
+dependencies = [
+ "serde",
+ "serde_core",
 ]
 
 [[package]]

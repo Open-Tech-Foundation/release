@@ -326,6 +326,12 @@ pub fn orchestrate_many(
             .collect();
         let graph = Graph::build(&ctx.packages)?;
         let mut bumps = graph.cascade(ctx.adapter, &selected_for_adapter)?;
+        // A package still at the placeholder version is released when someone picks its first
+        // version, not because a dependency moved.
+        bumps.retain(|name, _| {
+            selected_for_adapter.contains_key(name)
+                || by_name[name.as_str()].version != crate::check::UNRELEASED_VERSION
+        });
         // A never-released package ships its manifest version as-is. The cascade only knows that
         // a dependency moved and hands the dependent a patch, which would skip the version the
         // author wrote down (`0.1.0` -> `0.1.1`) — including for a dependent the user picked as
@@ -433,96 +439,124 @@ pub fn orchestrate_many(
     let release_branch = if in_place {
         branch.clone()
     } else {
-        let release_branch = format!("release/{today}");
+        let release_branch = free_release_branch(git, today)?;
         git.create_branch(&release_branch)?;
         release_branch
     };
 
-    // 8. Apply: versions, then internal ranges, then changelogs, then lockfiles.
-    for (idx, ctx) in adapter_packages.iter().enumerate() {
-        for name in adapter_bumps[idx].keys() {
+    // Everything up to the commit is undone if a step fails, so a broken lockfile refresh, hook or
+    // commit leaves the repo where the run found it rather than half-bumped on a release branch.
+    let applied = (|| -> Result<Option<String>> {
+        // 8. Apply: versions, then internal ranges, then changelogs, then lockfiles.
+        for (idx, ctx) in adapter_packages.iter().enumerate() {
+            for name in adapter_bumps[idx].keys() {
+                let new_ver = &new_versions[name];
+                ctx.adapter.write_version(by_name[name.as_str()], new_ver)?;
+            }
+        }
+        for (idx, consumer, dep) in &apply_ranges {
+            let ctx = &adapter_packages[*idx];
+            ctx.adapter
+                .update_dep_range(by_name[consumer.as_str()], dep, &new_versions[dep])?;
+        }
+        // Several packages can map to a single CHANGELOG.md — cargo lockstep crates and generic
+        // packages share the root file. Each rewrite moves `[Unreleased]` into a dated section, so
+        // writing the same file twice would garble it (the second pass operates on the freshly
+        // emptied `[Unreleased]`). Write each changelog exactly once. Names are visited in sorted
+        // order so the package that "owns" a shared file is deterministic.
+        let mut changelog_names: Vec<&String> = new_versions.keys().collect();
+        changelog_names.sort();
+        let mut written_changelogs: HashSet<&Path> = HashSet::new();
+        for name in changelog_names {
+            let pkg = by_name[name.as_str()];
+            if !written_changelogs.insert(pkg.changelog_path.as_path()) {
+                continue; // already rewritten via another package sharing this file
+            }
             let new_ver = &new_versions[name];
-            ctx.adapter.write_version(by_name[name.as_str()], new_ver)?;
-        }
-    }
-    for (idx, consumer, dep) in &apply_ranges {
-        let ctx = &adapter_packages[*idx];
-        ctx.adapter
-            .update_dep_range(by_name[consumer.as_str()], dep, &new_versions[dep])?;
-    }
-    // Several packages can map to a single CHANGELOG.md — cargo lockstep crates and generic
-    // packages share the root file. Each rewrite moves `[Unreleased]` into a dated section, so
-    // writing the same file twice would garble it (the second pass operates on the freshly
-    // emptied `[Unreleased]`). Write each changelog exactly once. Names are visited in sorted
-    // order so the package that "owns" a shared file is deterministic.
-    let mut changelog_names: Vec<&String> = new_versions.keys().collect();
-    changelog_names.sort();
-    let mut written_changelogs: HashSet<&Path> = HashSet::new();
-    for name in changelog_names {
-        let pkg = by_name[name.as_str()];
-        if !written_changelogs.insert(pkg.changelog_path.as_path()) {
-            continue; // already rewritten via another package sharing this file
-        }
-        let new_ver = &new_versions[name];
-        if is_generated {
-            let gen = generated_notes
-                .get(name.as_str())
-                .cloned()
-                .unwrap_or_default();
-            crate::changelog::prepend_generated(&pkg.changelog_path, new_ver, today, &gen)?;
-        } else {
-            // Auto-bumped-only packages (empty [Unreleased]) get the stub.
-            changelog::release_unreleased(
-                &pkg.changelog_path,
-                new_ver,
-                today,
-                empties[name.as_str()],
-            )
-            .with_context(|| {
-                format!(
-                    "releasing changelog for {name} at {}",
-                    pkg.changelog_path.display()
+            if is_generated {
+                let gen = generated_notes
+                    .get(name.as_str())
+                    .cloned()
+                    .unwrap_or_default();
+                crate::changelog::prepend_generated(&pkg.changelog_path, new_ver, today, &gen)?;
+            } else {
+                // Auto-bumped-only packages (empty [Unreleased]) get the stub.
+                changelog::release_unreleased(
+                    &pkg.changelog_path,
+                    new_ver,
+                    today,
+                    empties[name.as_str()],
                 )
-            })?;
+                .with_context(|| {
+                    format!(
+                        "releasing changelog for {name} at {}",
+                        pkg.changelog_path.display()
+                    )
+                })?;
+            }
         }
-    }
-    for (idx, ctx) in adapter_packages.iter().enumerate() {
-        if !adapter_bumps[idx].is_empty() {
-            ctx.adapter.update_lockfile(root)?;
+        for (idx, ctx) in adapter_packages.iter().enumerate() {
+            if !adapter_bumps[idx].is_empty() {
+                ctx.adapter.update_lockfile(root)?;
+            }
         }
-    }
 
-    if !config.hooks.post_version.is_empty() {
-        hook_runner.run_hooks(root, &config.hooks.post_version)?;
-    }
-
-    // 9. Final review: show the actual files and diff produced by the release edits. On cancel,
-    // discard only the generated release-branch changes and return to the original branch.
-    let mut titles: Vec<String> = selected
-        .keys()
-        .map(|n| format!("{n}@{}", new_versions[n]))
-        .collect();
-    titles.sort();
-    let commit_title = format!("{}{}", crate::git::RELEASE_COMMIT_PREFIX, titles.join(", "));
-    if !prompt.confirm(
-        &plan,
-        &git.diff_stat()?,
-        opts.skip_pr,
-        &release_branch,
-        &commit_title,
-    )? {
-        git.reset_hard()?;
-        if !in_place {
-            git.checkout_branch(&branch)?;
+        if !config.hooks.post_version.is_empty() {
+            hook_runner.run_hooks(root, &config.hooks.post_version)?;
         }
-        ui::info("Cancelled. Generated release changes were discarded.");
-        return Ok(());
-    }
 
-    // 10. Commit, push, open the PR.
-    git.add_all()?;
-    git.commit(&commit_title)?;
-    git.push_branch(&release_branch)?;
+        // 9. Final review: show the actual files and diff produced by the release edits. On cancel,
+        // discard only the generated release-branch changes and return to the original branch.
+        let mut titles: Vec<String> = selected
+            .keys()
+            .map(|n| format!("{n}@{}", new_versions[n]))
+            .collect();
+        titles.sort();
+        let commit_title = format!("{}{}", crate::git::RELEASE_COMMIT_PREFIX, titles.join(", "));
+        if !prompt.confirm(
+            &plan,
+            &git.diff_stat()?,
+            opts.skip_pr,
+            &release_branch,
+            &commit_title,
+        )? {
+            return Ok(None);
+        }
+
+        // 10. Commit, push, open the PR.
+        git.add_all()?;
+        git.commit(&commit_title)?;
+        Ok(Some(commit_title))
+    })();
+
+    let commit_title = match applied {
+        Ok(Some(title)) => title,
+        Ok(None) => {
+            discard_release_edits(git, &branch, &release_branch)?;
+            ui::info("Cancelled. Generated release changes were discarded.");
+            return Ok(());
+        }
+        Err(err) => {
+            return Err(match discard_release_edits(git, &branch, &release_branch) {
+                Ok(()) => err.context(format!(
+                    "release failed and was undone: `{branch}` is as it was, nothing was committed"
+                )),
+                Err(undo) => err.context(format!(
+                    "release failed, and undoing it failed too ({undo:#}); discard the leftover \
+                     edits with `git add -A && git reset --hard && git checkout {branch}`"
+                )),
+            });
+        }
+    };
+
+    // From here on the release is a reviewed commit. A failed push is usually the network or auth,
+    // so keep the commit and say how to finish instead of throwing the work away.
+    git.push_branch(&release_branch).with_context(|| {
+        format!(
+            "the release is committed on `{release_branch}` but was not pushed; run \
+             `git push -u origin {release_branch}` and open the PR by hand"
+        )
+    })?;
     ui::heading("Release branch ready");
     ui::detail(&format!("commit created: {commit_title}"));
     ui::detail(&format!("branch pushed: origin/{release_branch}"));
@@ -562,6 +596,20 @@ pub fn orchestrate_many(
         ui::detail("deletes only the local release branch, after the pushed PR branch exists");
     }
 
+    Ok(())
+}
+
+/// Throw away uncommitted release edits and return to `branch`. Staging first makes the reset take
+/// new files (a first changelog, a new lockfile) with it; the run only starts from a clean tree, so
+/// they are the release's own. The release branch this run created goes too: it holds nothing, and
+/// left behind it would push the next run on to a `-2` name.
+fn discard_release_edits(git: &dyn GitOps, branch: &str, release_branch: &str) -> Result<()> {
+    git.add_all()?;
+    git.reset_hard()?;
+    if release_branch != branch {
+        git.checkout_branch(branch)?;
+        let _ = git.delete_local_branch(release_branch); // cosmetic: the undo itself is done
+    }
     Ok(())
 }
 
@@ -643,6 +691,9 @@ pub(crate) fn apply_bump(version: &str, bump: &Bump) -> Result<String> {
     match bump {
         // Validated by the parse above, then returned untouched: the point is to ship the version
         // the manifest already carries.
+        Bump::Initial if version == crate::check::UNRELEASED_VERSION => {
+            bail!("{version} means no version was chosen yet; pick Major, Minor or Patch")
+        }
         Bump::Initial => Ok(version.to_string()),
         Bump::Graduate => {
             if pre.is_none() {
@@ -712,6 +763,19 @@ fn unreleased_is_empty(changelog_path: &Path) -> Result<bool> {
         return Ok(true);
     }
     Ok(changelog::parse_unreleased(changelog_path)?.is_empty())
+}
+
+/// `release/<date>`, or `release/<date>-2`, `-3`… when an earlier release that day still holds the
+/// name: its PR is open, or its push failed and the branch has the only copy of the commit.
+fn free_release_branch(git: &dyn GitOps, today: &str) -> Result<String> {
+    let base = format!("release/{today}");
+    let mut name = base.clone();
+    let mut n = 2;
+    while git.branch_exists(&name)? {
+        name = format!("{base}-{n}");
+        n += 1;
+    }
+    Ok(name)
 }
 
 #[cfg(test)]
@@ -863,6 +927,10 @@ mod tests {
 
         fn current_branch(&self) -> Result<String> {
             Ok(self.branch.borrow().clone())
+        }
+
+        fn branch_exists(&self, name: &str) -> Result<bool> {
+            Ok(self.created.borrow().iter().any(|b| b == name))
         }
 
         fn create_branch(&self, name: &str) -> Result<()> {
@@ -1319,6 +1387,19 @@ mod tests {
         )
     }
 
+    /// `create_branch` resets a branch that exists, so reusing the day's name dropped a release
+    /// commit whose push had failed, and pushing over an open PR's branch was rejected.
+    #[test]
+    fn a_second_release_on_one_day_gets_its_own_branch() {
+        let git = FakeGit::new();
+        let name = || free_release_branch(&git, "2026-06-28").unwrap();
+        assert_eq!(name(), "release/2026-06-28");
+        git.create_branch("release/2026-06-28").unwrap();
+        assert_eq!(name(), "release/2026-06-28-2");
+        git.create_branch("release/2026-06-28-2").unwrap();
+        assert_eq!(name(), "release/2026-06-28-3");
+    }
+
     #[test]
     fn a_feature_branch_is_versioned_in_place_and_gets_a_pr() {
         let git = FakeGit::new();
@@ -1644,6 +1725,61 @@ mod tests {
                 ("core".to_string(), "1.0.0".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn a_placeholder_version_is_released_only_when_picked_and_never_as_it_is() {
+        let run = |bumps: &[(&str, Bump)]| {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            let core = test_pkg(root, "core");
+            let mut driver = test_pkg(root, "driver");
+            driver.version = "0.0.0".into();
+            driver.internal_deps.push(crate::adapter::InternalDep {
+                name: "core".into(),
+                kind: DepKind::Dep,
+                range: "1.0.0".into(),
+            });
+            let adapter = FakeVersionAdapter::with_packages(vec![core, driver]);
+            let prompt = ScriptedBumpPrompt {
+                bumps: bumps
+                    .iter()
+                    .map(|(name, bump)| (name.to_string(), bump.clone()))
+                    .collect(),
+            };
+            let config = crate::config::ReleaseConfig {
+                changelog_strategy: crate::config::ChangelogStrategy::Curated,
+                ..Default::default()
+            };
+            orchestrate_many(
+                &[&adapter],
+                &UntaggedRepo,
+                &FakeGit::new(),
+                &FakeForge {
+                    prs: RefCell::new(Vec::new()),
+                },
+                &prompt,
+                root,
+                "2026-12-22",
+                &VersionOptions::default(),
+                &config,
+                &crate::hooks::fakes::FakeHookRunner::new(),
+            )?;
+            let mut writes = adapter.writes.borrow().clone();
+            writes.sort();
+            Ok::<_, anyhow::Error>(writes)
+        };
+        let write = |name: &str, version: &str| (name.to_string(), version.to_string());
+
+        assert_eq!(
+            run(&[("core", Bump::Initial)]).unwrap(),
+            [write("core", "1.0.0")]
+        );
+        assert_eq!(
+            run(&[("core", Bump::Initial), ("driver", Bump::Minor)]).unwrap(),
+            [write("core", "1.0.0"), write("driver", "0.1.0")]
+        );
+        assert!(run(&[("driver", Bump::Initial)]).is_err());
     }
 
     /// A repo whose package shipped 0.13.0 on the stable line and is now mid-1.0 beta.

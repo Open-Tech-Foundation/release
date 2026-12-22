@@ -611,6 +611,15 @@ fn a_package_that_never_went_through_version_is_not_published() {
         root.join("packages/fresh/CHANGELOG.md"),
         "# Changelog\n\n## [Unreleased]\n\n- work in progress\n",
     );
+    // `0.0.0` is no version to ship, even when a changelog section was cut for it.
+    write(
+        root.join("packages/placeholder/package.json"),
+        "{\n  \"name\": \"@x/placeholder\",\n  \"version\": \"0.0.0\"\n}\n",
+    );
+    write(
+        root.join("packages/placeholder/CHANGELOG.md"),
+        "# Changelog\n\n## [Unreleased]\n\n## [0.0.0] - 2024-01-01\n- notes\n",
+    );
 
     let runner = PubRunner::new(&[]);
     let adapter = NpmAdapter::with_runner(root, Box::new(runner.clone()));
@@ -650,4 +659,92 @@ fn a_package_that_never_went_through_version_is_not_published() {
         .lock()
         .unwrap()
         .contains(&"@x/fresh@0.1.0".to_string()));
+}
+
+/// A lockstep group on one `v{version}` tag. `check` reads that tag as "released", so writing it
+/// after the first package meant a later failure left the rest unpublished with the gate shut.
+#[test]
+fn a_shared_tag_is_written_only_after_every_package_shipped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_chain(root);
+    let runner = PubRunner::new(&["sdk"]);
+    let adapter = NpmAdapter::with_runner(root, Box::new(runner.clone()));
+    let git = FakeGit::default();
+    let forge = FakeForge::default();
+    let hooks = otf_release_core::config::Hooks::default();
+    let hook_runner = otf_release_core::hooks::fakes::FakeHookRunner::new();
+    let run = |opts: &PublishOptions| {
+        orchestrate(&adapter, &git, &forge, root, opts, &hooks, &hook_runner)
+    };
+    let shared = PublishOptions {
+        tags: TagFormats::global("v{version}"),
+        ..PublishOptions::default()
+    };
+
+    run(&shared).unwrap_err();
+    assert!(runner.published.lock().unwrap().contains("@x/core@1.0.0"));
+    assert!(git.tags.borrow().is_empty(), "sdk and mid are still out");
+
+    run(&shared).unwrap();
+    assert_eq!(
+        *runner.publish_log.lock().unwrap(),
+        ["@x/core@1.0.0", "@x/sdk@1.0.0", "@x/mid@1.0.0"],
+        "the resume publishes only what was missing"
+    );
+    assert_eq!(*git.tags.borrow(), ["v1.0.0"]);
+    assert_eq!(*forge.releases.borrow(), ["v1.0.0"]);
+}
+
+/// The same group published from separate `--package` jobs: whichever ships last writes the tag. A
+/// package `version` never cut is not going to ship, so it does not hold the tag back.
+#[test]
+fn a_shared_tag_waits_for_packages_published_by_other_jobs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_chain(root);
+    write(
+        root.join("packages/fresh/package.json"),
+        "{ \"name\": \"@x/fresh\", \"version\": \"1.0.0\" }",
+    );
+    let runner = PubRunner::new(&[]);
+    let adapter = NpmAdapter::with_runner(root, Box::new(runner.clone()));
+    let git = FakeGit::default();
+    let forge = FakeForge::default();
+    let hooks = otf_release_core::config::Hooks::default();
+    let hook_runner = otf_release_core::hooks::fakes::FakeHookRunner::new();
+
+    for (name, tagged) in [("@x/core", false), ("@x/mid", false), ("@x/sdk", true)] {
+        let opts = PublishOptions {
+            package: Some(name.to_string()),
+            tags: TagFormats::global("v{version}"),
+            ..PublishOptions::default()
+        };
+        orchestrate(&adapter, &git, &forge, root, &opts, &hooks, &hook_runner).unwrap();
+        assert_eq!(!git.tags.borrow().is_empty(), tagged, "after {name}");
+    }
+
+    // Two jobs that finish together can each miss the other's version and leave the tag. The
+    // catch-all job, which excludes both and runs after them, writes it.
+    git.tags.borrow_mut().clear();
+    forge.releases.borrow_mut().clear();
+    let published = runner.publish_log.lock().unwrap().len();
+    let exclude = |names: &[&str], format: &str| {
+        let opts = PublishOptions {
+            exclude_packages: names.iter().map(|n| n.to_string()).collect(),
+            tags: TagFormats::global(format),
+            ..PublishOptions::default()
+        };
+        orchestrate(&adapter, &git, &forge, root, &opts, &hooks, &hook_runner).unwrap();
+    };
+    let all = ["@x/core", "@x/sdk", "@x/mid"];
+    exclude(&all, "{name}@{version}");
+    assert!(
+        git.tags.borrow().is_empty(),
+        "their own jobs own those tags"
+    );
+    exclude(&all, "v{version}");
+    assert_eq!(*git.tags.borrow(), ["v1.0.0"]);
+    assert_eq!(*forge.releases.borrow(), ["v1.0.0"]);
+    assert_eq!(runner.publish_log.lock().unwrap().len(), published);
 }

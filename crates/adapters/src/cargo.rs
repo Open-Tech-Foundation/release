@@ -17,6 +17,8 @@
 //!   injects them before publishing. Not on a path-only dev-dependency: cargo drops those on
 //!   publish, and a version would make the sibling a publish-order constraint that the
 //!   dev-edge-free `topo_order` does not honour.
+//! - **Dependencies are matched by crate name, wherever they are declared**: the three top-level
+//!   tables and their `[target.<cfg>.…]` forms, seeing through `alias = { package = "…" }`.
 //! - **crates.io is source-only** → `publish` ignores any staged binary `staged_assets`
 //!   (binaries are distributed out-of-band, e.g. via GitHub Releases).
 
@@ -25,21 +27,28 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
 use glob::glob;
-use toml_edit::{value, DocumentMut, Item};
+use semver::{Version, VersionReq};
+use toml_edit::{value, DocumentMut, Item, TableLike, Value};
 
 use otf_release_core::adapter::{Adapter, Bump, DepKind, InternalDep, Pkg};
 
 pub use crate::command::{CommandOutput, CommandRunner, SystemRunner};
+use crate::trustpub::{TrustedPublisher, TrustedRunner};
 
 /// The dependency sections cargo recognizes, in a stable order.
 const DEP_SECTIONS: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
 
-/// A declared dependency with the section it came from.
+/// A declared dependency with the section it came from. `name` is the crate's own name, not the
+/// alias a rename declares it under.
 struct CargoDep {
     section: &'static str,
     name: String,
     version_req: Option<String>,
 }
+
+/// What each `[workspace.dependencies]` key stands for: the crate's name (`None` when the entry is
+/// an external crate, see [`crate_name`]) and its version requirement.
+type WorkspacePins = HashMap<String, (Option<String>, Option<String>)>;
 
 /// The shape of a Rust repo, read off the root `Cargo.toml`. Which shape it is decides where the
 /// member crates come from, so it is settled first — a single-crate repo is not a workspace whose
@@ -130,9 +139,19 @@ impl CargoManifest {
     }
 
     fn workspace_members(&self) -> Vec<String> {
+        self.workspace_strings("members")
+    }
+
+    /// `[workspace] exclude`: literal paths, not globs.
+    fn workspace_exclude(&self) -> Vec<String> {
+        self.workspace_strings("exclude")
+    }
+
+    /// A string array under `[workspace]`, empty when absent.
+    fn workspace_strings(&self, key: &str) -> Vec<String> {
         self.doc
             .get("workspace")
-            .and_then(|w| w.get("members"))
+            .and_then(|w| w.get(key))
             .and_then(Item::as_array)
             .map(|arr| {
                 arr.iter()
@@ -151,28 +170,55 @@ impl CargoManifest {
             .map(str::to_string)
     }
 
-    fn deps(&self) -> Vec<CargoDep> {
+    /// Every declared dependency, from the top-level tables and each `[target.<cfg>]` one. An
+    /// inherited `{ workspace = true }` entry is described by its pin in `pins`.
+    fn deps(&self, pins: &WorkspacePins) -> Vec<CargoDep> {
+        let targets = self
+            .doc
+            .get("target")
+            .and_then(Item::as_table_like)
+            .into_iter()
+            .flat_map(|t| t.iter().filter_map(|(_, item)| item.as_table_like()));
         let mut out = Vec::new();
-        for section in DEP_SECTIONS {
-            if let Some(table) = self.doc.get(section).and_then(Item::as_table_like) {
-                for (name, item) in table.iter() {
-                    let version_req = if let Some(s) = item.as_str() {
-                        Some(s.to_string())
-                    } else {
-                        item.as_table_like()
-                            .and_then(|t| t.get("version"))
-                            .and_then(|v| v.as_str())
-                            .map(str::to_string)
+        for scope in std::iter::once(self.doc.as_table() as &dyn TableLike).chain(targets) {
+            for section in DEP_SECTIONS {
+                let Some(table) = scope.get(section).and_then(Item::as_table_like) else {
+                    continue;
+                };
+                for (key, item) in table.iter() {
+                    let pin = is_inherited(item).then(|| pins.get(key)).flatten();
+                    let (name, version_req) = match pin {
+                        Some((name, req)) => (name.clone(), req.clone()),
+                        None => (crate_name(key, item), version_req(item)),
                     };
-                    out.push(CargoDep {
-                        section,
-                        name: name.to_string(),
-                        version_req,
-                    });
+                    if let Some(name) = name {
+                        out.push(CargoDep {
+                            section,
+                            name,
+                            version_req,
+                        });
+                    }
                 }
             }
         }
         out
+    }
+
+    /// The `[workspace.dependencies]` entries of a root manifest, by key.
+    fn workspace_pins(&self) -> WorkspacePins {
+        self.doc
+            .get("workspace")
+            .and_then(|w| w.get("dependencies"))
+            .and_then(Item::as_table_like)
+            .map(|table| {
+                table
+                    .iter()
+                    .map(|(key, item)| {
+                        (key.to_string(), (crate_name(key, item), version_req(item)))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     fn set_package_version(&mut self, new: &str) -> Result<()> {
@@ -202,26 +248,26 @@ impl CargoManifest {
         Ok(())
     }
 
-    /// Set the version requirement for `name` in `section`. Works for both string-form
-    /// (`dep = "1.2"`) and table-form (`dep = { path = "..", version = ".." }`) entries. A
-    /// workspace-inherited entry (`dep = { workspace = true }`) is left untouched: its version lives
-    /// in the root `[workspace.dependencies]` pin (bumped separately), and adding a `version` key
-    /// beside `workspace = true` is invalid.
-    /// Whether `name` in `section` is a table with a path and no version (nor workspace
-    /// inheritance): cargo drops such a dev-dependency when it publishes.
-    fn is_path_only(&self, section: &str, name: &str) -> bool {
-        self.doc
-            .get(section)
-            .and_then(|s| s.get(name))
-            .and_then(Item::as_table_like)
-            .is_some_and(|dep| dep.contains_key("path") && !dep.contains_key("version"))
-    }
-
-    fn set_dep_version(&mut self, section: &str, name: &str, new: &str) -> bool {
-        let Some(item) = self.doc.get_mut(section).and_then(|s| s.get_mut(name)) else {
-            return false;
-        };
-        set_item_version(item, new)
+    /// Move the version requirement on crate `name` to `new`, everywhere this manifest declares it.
+    /// Works for both string-form (`dep = "1.2"`) and table-form
+    /// (`dep = { path = "..", version = ".." }`) entries. Two kinds are left untouched:
+    ///
+    /// - a workspace-inherited entry (`dep = { workspace = true }`): its version lives in the root
+    ///   `[workspace.dependencies]` pin (bumped separately), and adding a `version` key beside
+    ///   `workspace = true` is invalid.
+    /// - a path-only dev-dependency: cargo drops it from the published manifest, so it needs no
+    ///   version. Adding one would make crates.io hold the sibling before this crate, an ordering
+    ///   `topo_order` does not keep, since dev edges never ship.
+    fn set_dep_version(&mut self, name: &str, new: &str) -> bool {
+        let mut changed = set_in_dep_tables(self.doc.as_table_mut(), name, new);
+        if let Some(targets) = self.doc.get_mut("target").and_then(Item::as_table_like_mut) {
+            for (_cfg, item) in targets.iter_mut() {
+                if let Some(scope) = item.as_table_like_mut() {
+                    changed |= set_in_dep_tables(scope, name, new);
+                }
+            }
+        }
+        changed
     }
 
     /// The `[workspace.dependencies]` table, if present.
@@ -239,10 +285,7 @@ impl CargoManifest {
         let Some(table) = self.workspace_deps_mut() else {
             return false;
         };
-        let Some(item) = table.get_mut(name) else {
-            return false;
-        };
-        set_item_version(item, new)
+        set_in_table(table, name, new, false)
     }
 
     /// Bump every internal (path) dependency pinned in `[workspace.dependencies]` to `new` — the
@@ -254,38 +297,145 @@ impl CargoManifest {
         };
         let mut changed = false;
         for (_name, item) in table.iter_mut() {
-            if let Some(dep) = item.as_table_like_mut() {
-                if dep.contains_key("path") && dep.contains_key("version") {
-                    dep.insert("version", value(new));
-                    changed = true;
-                }
+            let is_internal = item
+                .as_table_like()
+                .is_some_and(|dep| dep.contains_key("path") && dep.contains_key("version"));
+            if is_internal {
+                changed |= set_item_version(item, new);
             }
         }
         changed
     }
 }
 
+/// Whether a dependency entry is `{ workspace = true }`.
+fn is_inherited(item: &Item) -> bool {
+    item.as_table_like()
+        .and_then(|t| t.get("workspace"))
+        .and_then(Item::as_bool)
+        == Some(true)
+}
+
+/// The version requirement of a dependency entry, string- or table-form.
+fn version_req(item: &Item) -> Option<String> {
+    item.as_str()
+        .or_else(|| item.as_table_like()?.get("version")?.as_str())
+        .map(str::to_string)
+}
+
+/// The crate a dependency entry names: its `package` when it is renamed, else its key.
+///
+/// `None` for a renamed entry with no `path`. That comes from the registry even when it carries a
+/// sibling's name — typically an old release kept around on purpose
+/// (`core_v1 = { package = "core", version = "1" }`) — so it must not follow the sibling.
+fn crate_name(key: &str, item: &Item) -> Option<String> {
+    let table = item.as_table_like();
+    match table.and_then(|t| t.get("package")).and_then(Item::as_str) {
+        Some(package) if package != key => table
+            .is_some_and(|t| t.contains_key("path"))
+            .then(|| package.to_string()),
+        _ => Some(key.to_string()),
+    }
+}
+
+/// [`CargoManifest::set_dep_version`] over the dependency tables of one scope: the manifest root or
+/// a single `[target.<cfg>]`.
+fn set_in_dep_tables(scope: &mut dyn TableLike, name: &str, new: &str) -> bool {
+    let mut changed = false;
+    for section in DEP_SECTIONS {
+        if let Some(table) = scope.get_mut(section).and_then(Item::as_table_like_mut) {
+            changed |= set_in_table(table, name, new, section == "dev-dependencies");
+        }
+    }
+    changed
+}
+
+/// Move every entry of `table` that names crate `name` to `new`.
+fn set_in_table(table: &mut dyn TableLike, name: &str, new: &str, skip_path_only: bool) -> bool {
+    let mut changed = false;
+    for (key, item) in table.iter_mut() {
+        if crate_name(key.get(), item).as_deref() != Some(name) {
+            continue;
+        }
+        if skip_path_only && version_req(item).is_none() {
+            continue;
+        }
+        changed |= set_item_version(item, new);
+    }
+    changed
+}
+
 /// Set a dependency item's version, string- or table-form, skipping a `{ workspace = true }` entry
 /// (its version is inherited from `[workspace.dependencies]`). Returns whether it changed.
 fn set_item_version(item: &mut Item, new: &str) -> bool {
-    if item.is_str() {
-        *item = value(new);
-        true
-    } else if let Some(table) = item.as_table_like_mut() {
-        if table.get("workspace").and_then(|w| w.as_bool()) == Some(true) {
-            return false;
-        }
-        table.insert("version", value(new));
-        true
-    } else {
-        false
+    if is_inherited(item) {
+        return false;
     }
+    let old = version_req(item);
+    let req = reformat_req(old.as_deref().unwrap_or_default(), new);
+    if old.as_deref() == Some(req.as_str()) {
+        return false;
+    }
+    let slot = if item.is_str() {
+        item
+    } else if let Some(table) = item.as_table_like_mut() {
+        table.entry("version").or_insert(value(""))
+    } else {
+        return false;
+    };
+    // Replace the string but keep what surrounds it, such as a trailing comment.
+    let decor = slot.as_value().map(|v| v.decor().clone());
+    let mut version = Value::from(req);
+    if let Some(decor) = decor {
+        *version.decor_mut() = decor;
+    }
+    *slot = Item::Value(version);
+    true
+}
+
+/// Move a version requirement to `new`, keeping how it was written: the operator (`=1.2.0` stays an
+/// exact pin) and the precision (`1.2` stays two numbers).
+///
+/// cargo refuses to resolve a path dependency whose requirement its version does not satisfy, so
+/// unlike npm nothing may be left behind. A requirement with no single version to move (`1.*`,
+/// `>=1.0, <2.0`, `<2`) stays while it admits `new`, and otherwise becomes the plain version. So
+/// does `*`, which crates.io rejects.
+fn reformat_req(old: &str, new: &str) -> String {
+    let admits_new = |req: &str| match (VersionReq::parse(req), Version::parse(new)) {
+        (Ok(req), Ok(version)) => req.matches(&version),
+        _ => false,
+    };
+    let old = old.trim();
+    let digits = old.find(|c: char| c.is_ascii_digit()).unwrap_or(old.len());
+    let (op, version) = old.split_at(digits);
+    let movable = matches!(op.trim(), "" | "^" | "~" | "=" | ">=")
+        && !version.contains([',', '*', 'x', 'X'])
+        && !version.is_empty();
+    if movable {
+        let core = version.split(['-', '+']).next().unwrap_or(version);
+        let precision = core.split('.').count();
+        // A prerelease is only admitted by a requirement that spells it out.
+        let moved = if precision < 3 && !new.contains('-') {
+            let parts: Vec<&str> = new.split('.').take(precision).collect();
+            format!("{op}{}", parts.join("."))
+        } else {
+            format!("{op}{new}")
+        };
+        if admits_new(&moved) {
+            return moved;
+        }
+    } else if !matches!(old, "" | "*") && admits_new(old) {
+        return old.to_string();
+    }
+    new.to_string()
 }
 
 /// cargo-backed adapter, rooted at the workspace directory.
 pub struct CargoAdapter {
     pub root: PathBuf,
     runner: Box<dyn CommandRunner>,
+    /// Set in a CI job that can publish without a stored token.
+    trusted: Option<TrustedPublisher>,
 }
 
 impl CargoAdapter {
@@ -293,6 +443,7 @@ impl CargoAdapter {
         Self {
             root: root.into(),
             runner: Box::new(SystemRunner),
+            trusted: TrustedPublisher::from_env(),
         }
     }
 
@@ -300,6 +451,7 @@ impl CargoAdapter {
         Self {
             root: root.into(),
             runner,
+            trusted: None,
         }
     }
 
@@ -327,12 +479,33 @@ impl CargoAdapter {
             Layout::Workspace { root_is_member } => root_is_member,
         };
 
+        // cargo's rule: an excluded path drops everything under it, unless `members` names that
+        // place literally. A glob does not count as naming it, so `members = ["crates/*"]` with
+        // `exclude = ["crates/x"]` leaves `x` out.
+        let members = root.workspace_members();
+        let excluded = root.workspace_exclude();
+        let is_excluded = |dir: &Path| {
+            // `glob` drops a leading `./`, and the default root is `.`: compare without it.
+            let plain = |path: &Path| -> PathBuf {
+                path.components()
+                    .filter(|c| !matches!(c, std::path::Component::CurDir))
+                    .collect()
+            };
+            let dir = plain(dir);
+            let under = |paths: &[String]| {
+                paths
+                    .iter()
+                    .any(|p| dir.starts_with(plain(&self.root.join(p))))
+            };
+            under(&excluded) && !under(&members)
+        };
+
         let mut dirs = BTreeSet::new();
         if root_is_member {
             dirs.insert(self.root.clone());
         }
-        for pattern in root.workspace_members() {
-            let joined = self.root.join(&pattern).join("Cargo.toml");
+        for pattern in &members {
+            let joined = self.root.join(pattern).join("Cargo.toml");
             let glob_str = joined
                 .to_str()
                 .ok_or_else(|| anyhow!("non-UTF-8 path in workspace member: {pattern}"))?;
@@ -340,7 +513,9 @@ impl CargoAdapter {
                 glob(glob_str).with_context(|| format!("invalid member glob: {pattern}"))?
             {
                 if let Some(dir) = entry?.parent() {
-                    dirs.insert(dir.to_path_buf());
+                    if !is_excluded(dir) {
+                        dirs.insert(dir.to_path_buf());
+                    }
                 }
             }
         }
@@ -354,6 +529,7 @@ impl Adapter for CargoAdapter {
             return Ok(Vec::new());
         };
         let workspace_version = root.workspace_version();
+        let pins = root.workspace_pins();
         // A workspace that declares a shared `[workspace.package] version` versions its
         // inheriting crates in lockstep against a single root CHANGELOG.md.
         let lockstep = workspace_version.is_some();
@@ -378,16 +554,24 @@ impl Adapter for CargoAdapter {
                 .concrete_version()
                 .or_else(|| workspace_version.clone())
                 .ok_or_else(|| anyhow!("{name}: cannot determine version"))?;
-            let internal_deps = manifest
-                .deps()
-                .into_iter()
-                .filter(|d| internal_names.contains(&d.name))
-                .map(|d| InternalDep {
-                    name: d.name,
-                    kind: kind_of(d.section),
-                    range: d.version_req.unwrap_or_default(),
-                })
-                .collect();
+            let mut internal_deps: Vec<InternalDep> = Vec::new();
+            for dep in manifest.deps(&pins) {
+                if !internal_names.contains(&dep.name) {
+                    continue;
+                }
+                let dep = InternalDep {
+                    name: dep.name,
+                    kind: kind_of(dep.section),
+                    range: dep.version_req.unwrap_or_default(),
+                };
+                // Several `[target.<cfg>]` tables often declare the same sibling: one edge.
+                if !internal_deps
+                    .iter()
+                    .any(|d| d.name == dep.name && d.kind == dep.kind && d.range == dep.range)
+                {
+                    internal_deps.push(dep);
+                }
+            }
             // Inheriting crates in a lockstep workspace share the root CHANGELOG.md; crates with
             // their own concrete version keep a per-crate changelog.
             let changelog_path = if lockstep && manifest.version_is_inherited() {
@@ -430,18 +614,7 @@ impl Adapter for CargoAdapter {
 
     fn update_dep_range(&self, pkg: &Pkg, dep: &str, new_dep_version: &str) -> Result<()> {
         let mut manifest = CargoManifest::read(&pkg.manifest_path)?;
-        let mut changed = false;
-        for section in DEP_SECTIONS {
-            // A path-only dev-dependency stays path-only, as in `resolve_workspace_links`: cargo
-            // drops it from the published manifest, and a version would make crates.io hold the
-            // sibling before this crate, an order `topo_order` does not keep.
-            if section == "dev-dependencies" && manifest.is_path_only(section, dep) {
-                continue;
-            }
-            if manifest.set_dep_version(section, dep, new_dep_version) {
-                changed = true;
-            }
-        }
+        let changed = manifest.set_dep_version(dep, new_dep_version);
         if changed {
             manifest.save()?;
         }
@@ -461,6 +634,10 @@ impl Adapter for CargoAdapter {
         version.to_string()
     }
 
+    fn preview_range(&self, old_range: &str, new_version: &str) -> String {
+        reformat_req(old_range, new_version)
+    }
+
     fn resolve_workspace_links(&self, pkg: &Pkg) -> Result<()> {
         let versions: HashMap<String, String> = self
             .discover_packages()?
@@ -470,19 +647,9 @@ impl Adapter for CargoAdapter {
 
         let mut manifest = CargoManifest::read(&pkg.manifest_path)?;
         let mut changed = false;
-        for dep in manifest.deps() {
-            // cargo drops a path-only dev-dependency from the published manifest, so it needs no
-            // version. Adding one would make crates.io hold the sibling before this crate, an
-            // ordering `topo_order` does not keep, since dev edges never ship.
-            if dep.section == "dev-dependencies" && dep.version_req.is_none() {
-                continue;
-            }
-            if let Some(version) = versions.get(&dep.name) {
-                // Ensure every internal (path) dep carries a concrete version for publish.
-                if manifest.set_dep_version(dep.section, &dep.name, version) {
-                    changed = true;
-                }
-            }
+        for (name, version) in &versions {
+            // Ensure every internal (path) dep carries a concrete version for publish.
+            changed |= manifest.set_dep_version(name, version);
         }
         if changed {
             manifest.save()?;
@@ -573,8 +740,16 @@ impl Adapter for CargoAdapter {
         // PR), the tree is dirty and a plain `cargo publish` would abort mid-run — after earlier
         // crates in the graph already shipped, with no rollback. Allowing the dirty tree lets the
         // intended resolve edits through instead of stranding a partial release.
+        let trusted = self.trusted.as_ref().map(|publisher| TrustedRunner {
+            inner: self.runner.as_ref(),
+            publisher,
+        });
+        let runner = match &trusted {
+            Some(trusted) => trusted as &dyn CommandRunner,
+            None => self.runner.as_ref(),
+        };
         let out = crate::command::run_publish(
-            self.runner.as_ref(),
+            runner,
             "cargo",
             &["publish", "-p", &pkg.name, "--allow-dirty"],
             &self.root,
@@ -746,6 +921,28 @@ mod tests {
         let pkgs = CargoAdapter::new(root).discover_packages().unwrap();
         let names: Vec<_> = pkgs.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["a", "top"]);
+    }
+
+    #[test]
+    fn workspace_exclude_is_honoured_the_way_cargo_does() {
+        // A vendored or experimental crate under a member glob was offered for release although
+        // cargo itself does not consider it part of the workspace.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for name in ["a", "x", "kept"] {
+            write(
+                root.join(format!("crates/{name}/Cargo.toml")),
+                &format!("[package]\nname = \"{name}\"\nversion = \"1.0.0\"\n"),
+            );
+        }
+        write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/*\", \"crates/kept\"]\n\
+             exclude = [\"crates/x\", \"crates/kept\"]\n",
+        );
+        let pkgs = CargoAdapter::new(root).discover_packages().unwrap();
+        let names: Vec<_> = pkgs.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["a", "kept"], "a literal member wins over exclude");
     }
 
     #[test]
@@ -1078,6 +1275,183 @@ mod tests {
             .version_groups()
             .unwrap()
             .is_empty());
+    }
+
+    /// A workspace whose `app` crate has the given dependency tables, beside `acme-core` 1.0.0.
+    fn app_workspace(root_deps: &str, app_deps: &str) -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root.join("Cargo.toml"),
+            &format!("[workspace]\nmembers = [\"crates/*\"]\n\n{root_deps}"),
+        );
+        write(
+            root.join("crates/core/Cargo.toml"),
+            "[package]\nname = \"acme-core\"\nversion = \"1.0.0\"\n",
+        );
+        write(
+            root.join("crates/app/Cargo.toml"),
+            &format!("[package]\nname = \"app\"\nversion = \"1.0.0\"\n\n{app_deps}"),
+        );
+        tmp
+    }
+
+    fn app(adapter: &CargoAdapter) -> Pkg {
+        let pkgs = adapter.discover_packages().unwrap();
+        pkgs.into_iter().find(|p| p.name == "app").unwrap()
+    }
+
+    #[test]
+    fn target_specific_deps_are_internal_edges_and_get_bumped() {
+        // Missing these meant no cascade, a publish order that could put `app` first, and a stale
+        // requirement that stops the workspace resolving after a breaking bump.
+        let tmp = app_workspace(
+            "",
+            "[target.'cfg(unix)'.dependencies]\n\
+             acme-core = { path = \"../core\", version = \"1.0.0\" }\n\n\
+             [target.'cfg(windows)'.dependencies]\n\
+             acme-core = { path = \"../core\", version = \"1.0.0\" }\n\n\
+             [target.'cfg(unix)'.dev-dependencies]\n\
+             acme-core = { path = \"../core\" }\n",
+        );
+        let adapter = CargoAdapter::new(tmp.path());
+        let pkg = app(&adapter);
+        let edges: Vec<_> = pkg
+            .internal_deps
+            .iter()
+            .map(|d| (d.name.as_str(), &d.kind))
+            .collect();
+        assert_eq!(
+            edges,
+            [
+                ("acme-core", &DepKind::Dep),
+                ("acme-core", &DepKind::DevDep)
+            ],
+            "the two identical target edges collapse into one"
+        );
+
+        adapter
+            .update_dep_range(&pkg, "acme-core", "2.0.0")
+            .unwrap();
+        let after = fs::read_to_string(&pkg.manifest_path).unwrap();
+        assert_eq!(after.matches("version = \"2.0.0\"").count(), 2, "{after}");
+        assert!(
+            after.contains("acme-core = { path = \"../core\" }"),
+            "a path-only dev dep stays path-only under a target too: {after}"
+        );
+    }
+
+    #[test]
+    fn resolve_workspace_links_reaches_target_and_renamed_deps() {
+        let tmp = app_workspace(
+            "",
+            "[target.'cfg(unix)'.dependencies]\n\
+             core = { package = \"acme-core\", path = \"../core\" }\n",
+        );
+        let adapter = CargoAdapter::new(tmp.path());
+        let pkg = app(&adapter);
+        adapter.resolve_workspace_links(&pkg).unwrap();
+        let after = fs::read_to_string(&pkg.manifest_path).unwrap();
+        let doc: DocumentMut = after.parse().unwrap();
+        assert_eq!(
+            doc["target"]["cfg(unix)"]["dependencies"]["core"]["version"].as_str(),
+            Some("1.0.0"),
+            "{after}"
+        );
+    }
+
+    #[test]
+    fn renamed_deps_follow_the_crate_they_name() {
+        let tmp = app_workspace(
+            "",
+            "[dependencies]\n\
+             core = { package = \"acme-core\", path = \"../core\", version = \"1.0.0\" }\n\
+             core_v0 = { package = \"acme-core\", version = \"0.9.0\" }\n",
+        );
+        let adapter = CargoAdapter::new(tmp.path());
+        let pkg = app(&adapter);
+        assert_eq!(pkg.internal_deps.len(), 1);
+        assert_eq!(pkg.internal_deps[0].name, "acme-core");
+        assert_eq!(pkg.internal_deps[0].range, "1.0.0");
+
+        adapter
+            .update_dep_range(&pkg, "acme-core", "2.0.0")
+            .unwrap();
+        let after = fs::read_to_string(&pkg.manifest_path).unwrap();
+        assert!(
+            after.contains("path = \"../core\", version = \"2.0.0\" }"),
+            "{after}"
+        );
+        assert!(
+            after.contains("core_v0 = { package = \"acme-core\", version = \"0.9.0\" }"),
+            "an old release from the registry is not the sibling: {after}"
+        );
+    }
+
+    #[test]
+    fn a_rename_in_workspace_dependencies_is_seen_through() {
+        let tmp = app_workspace(
+            "[workspace.dependencies]\n\
+             core = { package = \"acme-core\", path = \"crates/core\", version = \"=1.0.0\" }\n",
+            "[dependencies]\ncore = { workspace = true }\n",
+        );
+        let adapter = CargoAdapter::new(tmp.path());
+        let pkg = app(&adapter);
+        assert_eq!(pkg.internal_deps.len(), 1);
+        assert_eq!(pkg.internal_deps[0].name, "acme-core");
+        assert_eq!(pkg.internal_deps[0].range, "=1.0.0", "read from the pin");
+
+        adapter
+            .update_dep_range(&pkg, "acme-core", "1.1.0")
+            .unwrap();
+        let root = fs::read_to_string(tmp.path().join("Cargo.toml")).unwrap();
+        assert!(root.contains("version = \"=1.1.0\""), "{root}");
+        let member = fs::read_to_string(&pkg.manifest_path).unwrap();
+        assert!(member.contains("core = { workspace = true }"), "{member}");
+    }
+
+    #[test]
+    fn a_bumped_requirement_keeps_its_operator_and_precision() {
+        for (old, new, want) in [
+            ("1.0.0", "1.1.0", "1.1.0"),
+            ("=1.0.0", "1.1.0", "=1.1.0"),
+            ("= 1.0.0", "1.1.0", "= 1.1.0"),
+            ("^1.0.0", "2.0.0", "^2.0.0"),
+            ("~1.0", "1.1.3", "~1.1"),
+            (">=1.0.0", "2.0.0", ">=2.0.0"),
+            ("1.0", "1.1.3", "1.1"),
+            ("1", "1.1.3", "1"),
+            ("1", "2.0.0", "2"),
+            ("=1.0.0-rc.1", "1.0.0-rc.2", "=1.0.0-rc.2"),
+            // Only a full version admits a prerelease.
+            ("1.0", "1.1.0-beta.0", "1.1.0-beta.0"),
+            // Nothing to move: kept while it admits the version, replaced once it does not.
+            (">=1.0, <2.0", "1.5.0", ">=1.0, <2.0"),
+            (">=1.0, <2.0", "2.0.0", "2.0.0"),
+            ("1.*", "1.5.0", "1.*"),
+            ("1.*", "2.0.0", "2.0.0"),
+            ("<2", "1.5.0", "<2"),
+            // crates.io rejects `*`, and a missing requirement needs one.
+            ("*", "1.5.0", "1.5.0"),
+            ("", "1.5.0", "1.5.0"),
+        ] {
+            assert_eq!(reformat_req(old, new), want, "{old:?} -> {new}");
+        }
+    }
+
+    #[test]
+    fn a_bumped_requirement_keeps_its_trailing_comment() {
+        let tmp = app_workspace("", "[dependencies]\nacme-core = \"=1.0.0\" # exact: ABI\n");
+        let adapter = CargoAdapter::new(tmp.path());
+        let pkg = app(&adapter);
+        adapter
+            .update_dep_range(&pkg, "acme-core", "1.1.0")
+            .unwrap();
+        let after = fs::read_to_string(&pkg.manifest_path).unwrap();
+        assert!(
+            after.contains("acme-core = \"=1.1.0\" # exact: ABI\n"),
+            "{after}"
+        );
     }
 
     #[test]

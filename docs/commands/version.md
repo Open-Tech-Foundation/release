@@ -24,7 +24,10 @@ Implemented in `crates/core/src/version.rs`.
    violation, **before mutating anything**. All violations are printed at once.
 3. **Parse `[Unreleased]`** from the configured changelog scope; flag packages with content as
    *pending*.
-4. **Prompt** — group pending packages by bump type: major, minor, then patch. Each group includes
+4. **Prompt** — group pending packages by bump type: first releases, major, minor, then patch. A
+   never-released package can ship the version in its manifest as it is, unless that is `0.0.0`: the
+   placeholder for "no version chosen yet" has to be bumped, and is never released only because a
+   dependency was. Each group includes
    a select-all option for the remaining packages, and each row shows the version the bump
    produces. Anything left unpicked falls through to an open-ended group that asks per package —
    for one already on a prerelease, whether to continue the channel, switch it, or graduate.
@@ -42,7 +45,8 @@ Implemented in `crates/core/src/version.rs`.
 7. **Plan** — render the computed version and range changes. `--dry-run` stops here and writes
    nothing.
 8. **Branch** — assert a clean working tree and a checked-out branch (not a detached HEAD).
-   - On the default branch: `git checkout -B release/<date>`. Release changes are **never**
+   - On the default branch: a new `release/<date>` (`release/<date>-2` when an earlier
+     release that day still holds the name, locally or on `origin`). Release changes are **never**
      committed onto `main` directly (CI publish triggers on `main`).
    - On any other branch (a feature branch): version **in place**. The release commit lands on
      that branch, so the feature and its version bump merge together.
@@ -113,6 +117,12 @@ manifest may legitimately run ahead of its last tag, and a tag must never pull a
 
 - No release commit is created and nothing is pushed before the final diff confirmation.
 - If the user cancels at the final confirmation, generated release changes are discarded.
+- If a step fails before the release commit exists (a manifest write, the lockfile refresh, a
+  `post_version` hook, a git commit hook), the edits are undone and the original branch is checked
+  out again, with the release branch it created removed. What a hook
+  did outside the git tree, or to ignored files, is not undone, and neither is a run killed by
+  Ctrl+C.
+- If the push fails, the reviewed release commit is kept and the error says how to push it.
 - Private apps: ranges updated, **never** bumped or published.
 - Packages listed in `skip_publish` are treated like private apps by the release tool even if their
   manifest is publishable.

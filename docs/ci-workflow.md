@@ -116,7 +116,8 @@ tag rendered from `tag_format` is created by the Release step, on the merge comm
 ## npm specifics
 
 Secrets/auth: `NODE_AUTH_TOKEN`, read from the `NPM_TOKEN` repo secret (matching the snapshot
-workflow).
+workflow). With `publish.trusted`, the job's own identity is tried first; see
+[trusted-publishing.md](./trusted-publishing.md).
 
 **Gotchas to keep** (see [adapters/npm.md](./adapters/npm.md)):
 

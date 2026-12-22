@@ -15,6 +15,22 @@ fn is_up_to_date(current: &str, latest: &str) -> bool {
     }
 }
 
+const INSTALL_SH: &str =
+    "https://raw.githubusercontent.com/Open-Tech-Foundation/release/main/install.sh";
+const INSTALL_PS1: &str =
+    "https://raw.githubusercontent.com/Open-Tech-Foundation/release/main/install.ps1";
+
+/// Download, then run. `curl … | bash` exits with bash's status, and bash given nothing succeeds,
+/// so a failed download was reported as a finished update.
+fn sh_installer(url: &str) -> String {
+    format!("script=$(curl -fsSL '{url}') && printf '%s\\n' \"$script\" | bash")
+}
+
+/// `Stop` turns a failed download into a failed command, before anything is evaluated.
+fn powershell_installer(url: &str) -> String {
+    format!("$ErrorActionPreference = 'Stop'; $script = irm '{url}'; iex $script")
+}
+
 pub fn run() -> Result<()> {
     let current_version = env!("CARGO_PKG_VERSION");
 
@@ -45,17 +61,9 @@ pub fn run() -> Result<()> {
     ));
 
     let (shell, arg, cmd) = if cfg!(windows) {
-        (
-            "powershell", 
-            "-Command", 
-            "irm https://raw.githubusercontent.com/Open-Tech-Foundation/release/main/install.ps1 | iex"
-        )
+        ("powershell", "-Command", powershell_installer(INSTALL_PS1))
     } else {
-        (
-            "sh", 
-            "-c", 
-            "curl -fsSL https://raw.githubusercontent.com/Open-Tech-Foundation/release/main/install.sh | bash"
-        )
+        ("sh", "-c", sh_installer(INSTALL_SH))
     };
 
     let status = Command::new(shell)
@@ -77,7 +85,30 @@ pub fn run() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_up_to_date;
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_download_or_installer_fails_the_update() {
+        let tmp = tempfile::tempdir().unwrap();
+        let run = |script: Option<&str>| {
+            let path = tmp.path().join("install.sh");
+            let _ = std::fs::remove_file(&path);
+            if let Some(script) = script {
+                std::fs::write(&path, script).unwrap();
+            }
+            Command::new("sh")
+                .arg("-c")
+                .arg(sh_installer(&format!("file://{}", path.display())))
+                .output()
+                .unwrap()
+        };
+        assert!(!run(None).status.success(), "the download failed");
+        assert!(!run(Some("exit 3\n")).status.success());
+        let ok = run(Some("x='a \\n b'\nprintf '%s' \"$x\"\n"));
+        assert!(ok.status.success());
+        assert_eq!(ok.stdout, b"a \\n b", "the script reaches bash unchanged");
+    }
 
     #[test]
     fn up_to_date_only_when_current_is_at_or_ahead_of_latest() {

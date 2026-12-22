@@ -15,3 +15,4 @@ pub mod command;
 pub mod generic;
 pub mod jsr;
 pub mod npm;
+pub mod trustpub;

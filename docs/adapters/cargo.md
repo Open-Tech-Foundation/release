@@ -10,6 +10,9 @@ It supports both independent (concrete-version) crates and **lockstep workspaces
 Members come from the root `Cargo.toml`'s `[workspace] members` globs, plus the root crate when the
 root manifest declares a `[package]`.
 
+`[workspace] exclude` is honoured the way cargo does it: an excluded path drops everything under it,
+unless `members` lists that place literally rather than through a glob.
+
 A repo with **no root `Cargo.toml` at all** declares no crates there, which is an empty result
 rather than an error — the mirror of the [npm case](./npm.md#workspace-discovery). A polyglot repo
 whose root belongs to another ecosystem (crates under `rust/`, say) would otherwise abort every
@@ -92,14 +95,32 @@ entry is never given a conflicting `version` key.
 
 ## Range syntax (`format_range`)
 
-A bare version in `Cargo.toml` already means `^version`, so the adapter writes the plain
-version string (`1.2.3`), not `^1.2.3`.
+A bare version in `Cargo.toml` already means `^version`, so a requirement written from scratch is
+the plain version string (`1.2.3`), not `^1.2.3`.
+
+An existing requirement keeps its operator and its precision:
+
+| Old | New version | Written |
+| --- | --- | --- |
+| `=1.0.0` | `1.1.0` | `=1.1.0` |
+| `~1.0` | `1.1.3` | `~1.1` |
+| `1.0` | `1.1.0-beta.0` | `1.1.0-beta.0` (only a full version admits a prerelease) |
+| `>=1.0, <2.0` | `1.5.0` | unchanged, it admits the version |
+| `>=1.0, <2.0` | `2.0.0` | `2.0.0` |
+
+cargo refuses a path dependency whose requirement its version does not satisfy, so a requirement
+that cannot be moved in its own style falls back to the plain version. `*` always does: crates.io
+rejects it.
 
 ## Discovery & edits
 
 - **Discovery** expands `[workspace] members` globs, reads each member's `[package]` name and
   version, and keeps only dependency edges that point at another workspace member (across
-  `[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`).
+  `[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`, and their `[target.<cfg>.…]`
+  forms).
+- **Renamed dependencies** (`core = { package = "acme-core", path = "../core" }`) count as the crate
+  they name, in a member or in `[workspace.dependencies]`. A rename with no `path` is an external
+  crate, even under a sibling's name: that is how an old release is kept around on purpose.
 - **`publish = false`** (or an empty `publish = []`) marks a crate as **not publishable** — the
   cargo analogue of npm's `private: true`.
 - **Edits** (`write_version`, `update_dep_range`) go through `toml_edit`, preserving comments,

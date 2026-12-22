@@ -23,6 +23,8 @@ Implemented in `crates/core/src/publish.rs`. Triggered by a merge to `main` (see
    - `!pkg.publishable` → **skip** (private apps and packages listed in `skip_publish` are always excluded).
    - `adapter.is_published(pkg, pkg.version)` is `true` → **skip** (already published →
      idempotent / resumable).
+   - version `0.0.0`, which means no version was chosen yet → **skip with a warning**, even if its
+     changelog has a `## [0.0.0]` section.
    - no dated `## [version]` section in its changelog → **skip with a warning**. Only
      `release version` writes that section, so a new package merged to `main` (or a version edited
      by hand) is held back instead of shipping as a side effect of the merge. `snapshot` is exempt:
@@ -37,7 +39,9 @@ Implemented in `crates/core/src/publish.rs`. Triggered by a merge to `main` (see
      **if that directory exists on disk**, else `None` (registry-only). **State comes from
      disk, not config.**
    - On success: push the git tag rendered from `release.toml`'s `tag_format` and (optionally)
-     create a GitHub Release from the package's new changelog section.
+     create a GitHub Release from the package's new changelog section. A tag several packages share
+     (a lockstep group on `v{version}`) is written once the **last** of them is published, because
+     [`check`](./check.md) reads an existing tag as "released".
 
 ## Failure model — halt, never roll back
 

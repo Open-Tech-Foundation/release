@@ -10,6 +10,7 @@ After changing generated workflow behavior, run `release upgrade`.
 | `tag_format`, `legacy_tag_formats`, `snapshot_tag` | Repository → Tag format / Legacy tag formats / Snapshot tag |
 | `otf_release_version` | Repository → Tool version |
 | `secrets.npm`, `secrets.cargo` | Registry secrets → npm token secret / Cargo token secret |
+| `publish.trusted` | Registry secrets → Trusted publishing |
 | `changelog_scope`, `changelog_strategy`, `github_release_notes` | Changelog → Scope / Strategy / GitHub Release notes |
 | `adapters`, `skip_publish` | Ecosystems → Enabled / Never publish |
 | `discovery.npm` | Ecosystems → npm package directories |

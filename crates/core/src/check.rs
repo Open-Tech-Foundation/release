@@ -20,7 +20,7 @@ use crate::config::{ReleaseConfig, TagFormats};
 use crate::git::{GitOps, GitRepo};
 
 /// The version a package carries before its first release — checking it out is not a release.
-const UNRELEASED_VERSION: &str = "0.0.0";
+pub(crate) const UNRELEASED_VERSION: &str = "0.0.0";
 
 /// Wire up the real git repo, discover every enabled adapter's packages, and decide.
 pub fn run_many(adapters: &[&dyn Adapter], root: &Path, config: &ReleaseConfig) -> Result<bool> {

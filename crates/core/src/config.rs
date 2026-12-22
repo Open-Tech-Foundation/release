@@ -921,6 +921,14 @@ pub struct PublishConfig {
     /// commits without changelog notes deserve only a warning.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub ignore_paths: HashMap<String, Vec<String>>,
+    /// Publish to npm and crates.io with the workflow's own identity instead of a stored token.
+    ///
+    /// Grants the generated workflow `id-token: write`; each package must also trust the workflow
+    /// in its registry settings. The [`Secrets`] stay wired as the fallback, because a package's
+    /// first version cannot be published this way. Off by default: it changes the workflow's
+    /// permissions.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub trusted: bool,
 }
 
 /// The path globs a new package starts with in `publish.ignore_paths`.
@@ -1352,12 +1360,29 @@ impl TagFormats {
         self
     }
 
+    /// Set the legacy formats particular packages name for themselves.
+    pub fn with_package_legacy(mut self, legacy: HashMap<String, Vec<String>>) -> Self {
+        self.per_package_legacy = legacy;
+        self
+    }
+
     /// The format used to *write* this package's tag.
     pub fn for_package(&self, pkg_name: &str) -> &str {
         self.per_package
             .get(pkg_name)
             .map(String::as_str)
             .unwrap_or(&self.global)
+    }
+
+    /// Whether another package's own settings name `format`, so its tags are that package's history.
+    pub fn claimed_by_another(&self, format: &str, pkg_name: &str) -> bool {
+        self.per_package
+            .iter()
+            .any(|(name, f)| name != pkg_name && f == format)
+            || self
+                .per_package_legacy
+                .iter()
+                .any(|(name, all)| name != pkg_name && all.iter().any(|f| f == format))
     }
 
     /// The formats used to *read* this package's release history: its own format first, then the
@@ -1554,6 +1579,18 @@ impl ReleaseConfig {
         Ok(config)
     }
 
+    /// Keys in a `release.toml` that no setting reads, as dotted paths (`package.0.atest`).
+    ///
+    /// Loading ignores them, so a CI job pinned to an older tool still runs against a config that
+    /// uses a newer setting. That also makes a misspelled key silently do nothing.
+    pub fn unknown_keys(text: &str) -> Result<Vec<String>> {
+        let mut unknown = Vec::new();
+        let _: Self = serde_ignored::deserialize(toml::Deserializer::new(text), |path| {
+            unknown.push(path.to_string());
+        })?;
+        Ok(unknown)
+    }
+
     /// Serialize to `release.toml` under `root`.
     pub fn save(&self, root: &Path) -> Result<()> {
         let path = Self::path(root);
@@ -1725,6 +1762,7 @@ mod tests {
             hooks: Hooks::default(),
             setup: Default::default(),
             publish: PublishConfig {
+                trusted: true,
                 ignore_paths: HashMap::from([(
                     "docs-site".into(),
                     vec!["docs/**".into(), "**/*.test.ts".into()],

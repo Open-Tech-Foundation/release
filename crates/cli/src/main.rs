@@ -20,6 +20,7 @@ use otf_release_core::ui;
 use otf_release_core::{init, publish, upgrade, version};
 
 mod self_update;
+mod trust;
 
 /// Builds the concrete ecosystem adapters from `opentf-release-adapters`. The generic adapter is
 /// configured from `release.toml`'s generic `[[package]]` entries.
@@ -92,6 +93,7 @@ impl AdapterFactory for CliAdapterFactory {
 
 /// Translate the generic `[[package]]` entries of a config into adapter inputs.
 fn generic_pkgs(config: &ReleaseConfig) -> Vec<GenericPkg> {
+    let tags = config.tag_formats();
     config
         .packages
         .iter()
@@ -105,6 +107,7 @@ fn generic_pkgs(config: &ReleaseConfig) -> Vec<GenericPkg> {
                     .clone()
                     .unwrap_or_else(|| DEFAULT_VERSION_FIELD.to_string()),
                 publish: p.publish.clone(),
+                tag_format: tags.for_package(&p.name).to_string(),
             })
         })
         .collect()
@@ -178,6 +181,9 @@ enum Command {
         /// Exit non-zero on warnings as well as errors, for a stricter CI gate.
         #[arg(long)]
         strict: bool,
+        /// Print the report as JSON. The exit code is the same.
+        #[arg(long)]
+        json: bool,
     },
     /// CI: print the GitHub Actions build matrix (JSON) for a matrix package from release.toml.
     Matrix {
@@ -217,6 +223,19 @@ enum Command {
         /// Print the versions this would publish and stop. Nothing is written.
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Set up trusted publishing (npm, crates.io) for every package at once: turn it on, update the
+    /// workflow, and register it with each registry. Safe to run again.
+    Trust {
+        /// Show what would be set up, and change nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Include npm packages that have no version waiting to be published.
+        #[arg(long)]
+        all: bool,
+        /// Do not ask for confirmation.
+        #[arg(long, short = 'y')]
+        yes: bool,
     },
     /// Update release to the latest version.
     SelfUpdate,
@@ -278,7 +297,7 @@ fn run() -> Result<()> {
             upgrade::orchestrate(&root, &upgrade::UpgradeOptions { force })?;
             Ok(())
         }
-        Command::Doctor { strict } => {
+        Command::Doctor { strict, json } => {
             let config = ReleaseConfig::load(&root)?;
             let factory = CliAdapterFactory {
                 root: root.clone(),
@@ -296,7 +315,11 @@ fn run() -> Result<()> {
                 .map(|(eco, adapter)| (*eco, adapter.as_ref()))
                 .collect();
             let report = otf_release_core::doctor::run(&adapter_refs, &root, &config)?;
-            anstream::print!("{}", otf_release_core::doctor::render(&report));
+            if json {
+                print!("{}", otf_release_core::doctor::render_json(&report));
+            } else {
+                anstream::print!("{}", otf_release_core::doctor::render(&report));
+            }
             // A non-zero exit makes `doctor` usable as a CI gate, not just a human report.
             let failed = report.has_errors()
                 || (strict && report.count(otf_release_core::doctor::Severity::Warning) > 0);
@@ -384,6 +407,34 @@ fn run() -> Result<()> {
                 )?;
             }
             Ok(())
+        }
+        Command::Trust { dry_run, all, yes } => {
+            let config = ReleaseConfig::load(&root)?;
+            let factory = CliAdapterFactory {
+                root: root.clone(),
+                generic: generic_pkgs(&config),
+                discovery: config.discovery.clone(),
+                provenance: provenance_names(&config),
+            };
+            let skip = config.build_only_names();
+            let mut packages = Vec::new();
+            for ecosystem in [Ecosystem::Npm, Ecosystem::Cargo] {
+                if config.adapters.contains(&ecosystem) {
+                    let found = factory.make(ecosystem).discover_packages()?;
+                    packages.extend(
+                        found
+                            .into_iter()
+                            .filter(|pkg| pkg.publishable && !skip.contains(&pkg.name))
+                            .map(|pkg| (ecosystem, pkg)),
+                    );
+                }
+            }
+            trust::run(
+                &root,
+                config,
+                packages,
+                &trust::Options { dry_run, all, yes },
+            )
         }
         Command::SelfUpdate => {
             self_update::run()?;

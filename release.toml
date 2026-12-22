@@ -10,7 +10,7 @@ tag_format = "v{version}"
 # OTF_RELEASE_VERSION. An older pin fetches a script that hardcodes `releases/latest/download`, so
 # CI ignores the pin entirely and silently tracks whatever shipped most recently. `release
 # doctor` reports that as `inert-tool-pin`.
-otf_release_version = "v0.32.0"
+otf_release_version = "v0.46.0"
 provider = "github"
 changelog_strategy = "curated"
 changelog_scope = "root"

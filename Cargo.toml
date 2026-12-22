@@ -9,7 +9,7 @@ members = [
 # Shared metadata + dependency versions for every crate in the workspace.
 # Individual crates inherit these with `field.workspace = true`.
 [workspace.package]
-version = "0.46.0"
+version = "0.47.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/Open-Tech-Foundation/release"
@@ -24,11 +24,13 @@ anstream = "1"
 anstyle = "1"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
+serde_ignored = "0.1"
 toml = "0.8"
 inquire = "0.7"
 ratatui = "0.30.1"
 ureq = { version = "2", features = ["json"] }
 serde_json = "1"
+semver = "1"
 yaml-rust2 = "0.11.0"
 # Build-only release packaging: tar.gz / zip archives + SHA-256 checksums.
 flate2 = "1"

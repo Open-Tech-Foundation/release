@@ -84,15 +84,13 @@ impl RepoState for GitRepo {
             .flat_map(|line| {
                 tag_formats.iter().filter_map(move |format| {
                     let version = version_from_tag(line, format, pkg_name)?;
-                    // `parse_semver` drops the prerelease suffix, so a stable and a prerelease tag
-                    // of the same core version (`v2.0.0` vs `v2.0.0-rc.1`) tie on the semver key.
-                    // Break that tie in favor of the stable tag so the pick is deterministic
-                    // instead of depending on `git tag --list` order.
-                    let is_stable = !version.contains('-');
-                    parse_semver(version).map(|sv| (sv, is_stable, line.to_string()))
+                    // `parse_semver` drops the prerelease suffix, so `v2.0.0`, `v2.0.0-rc.9` and
+                    // `v2.0.0-rc.10` tie on it. Semver's own order breaks the tie: the stable tag
+                    // is highest, and `rc.10` is above `rc.9` although it sorts below as text.
+                    parse_semver(version).map(|sv| (sv, prerelease_of(version), line.to_string()))
                 })
             })
-            .max_by_key(|(sv, is_stable, _)| (*sv, *is_stable))
+            .max_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)))
             .map(|(_, _, tag)| tag);
         Ok(best)
     }
@@ -185,6 +183,10 @@ pub trait GitOps {
     fn fetch_tags(&self) -> Result<bool>;
     fn is_clean(&self) -> Result<bool>;
     fn current_branch(&self) -> Result<String>;
+    /// Whether a branch of this name exists, here or on `origin`.
+    fn branch_exists(&self, _name: &str) -> Result<bool> {
+        Ok(false)
+    }
     fn create_branch(&self, name: &str) -> Result<()>;
     fn checkout_branch(&self, name: &str) -> Result<()>;
     fn diff_stat(&self) -> Result<String>;
@@ -222,6 +224,21 @@ impl GitOps for GitRepo {
         Ok(run_git(&self.root, &["rev-parse", "--abbrev-ref", "HEAD"])?
             .trim()
             .to_string())
+    }
+
+    fn branch_exists(&self, name: &str) -> Result<bool> {
+        let full = format!("refs/heads/{name}");
+        if run_git(&self.root, &["show-ref", "--verify", "--quiet", &full]).is_ok() {
+            return Ok(true);
+        }
+        if run_git(&self.root, &["remote", "get-url", "origin"]).is_err() {
+            return Ok(false);
+        }
+        Ok(
+            !run_git(&self.root, &["ls-remote", "--heads", "origin", &full])?
+                .trim()
+                .is_empty(),
+        )
     }
 
     fn create_branch(&self, name: &str) -> Result<()> {
@@ -303,6 +320,16 @@ pub(crate) fn version_from_tag<'a>(
     let prefix = before_version.replace("{name}", pkg_name);
     let suffix = after_version.replace("{name}", pkg_name);
     tag.strip_prefix(&prefix)?.strip_suffix(&suffix)
+}
+
+/// The prerelease part of a version, in semver order; empty, which ranks highest, for a stable one.
+fn prerelease_of(version: &str) -> semver::Prerelease {
+    version
+        .split('+')
+        .next()
+        .and_then(|v| v.split_once('-'))
+        .and_then(|(_, pre)| semver::Prerelease::new(pre).ok())
+        .unwrap_or(semver::Prerelease::EMPTY)
 }
 
 /// Parse the `x.y.z` core of a version (ignoring any pre-release suffix) into a comparable tuple.
@@ -544,5 +571,43 @@ mod tests {
                 .as_deref(),
             Some("v3.0.0")
         );
+    }
+
+    #[test]
+    fn last_tag_orders_prereleases_by_number() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        git(root, &["init", "-q"]);
+        write(root.join("f"), "x");
+        commit_all(root, "init");
+        for tag in ["v1.0.0-beta.11", "v1.0.0-rc.9", "v1.0.0-rc.10"] {
+            git(root, &["tag", tag]);
+        }
+        let last = GitRepo::new(root).last_tag("a", &["v{version}".to_string()]);
+        assert_eq!(last.unwrap().as_deref(), Some("v1.0.0-rc.10"));
+    }
+
+    #[test]
+    fn a_branch_exists_locally_or_on_origin_by_its_full_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (origin, root) = (tmp.path().join("origin.git"), tmp.path().join("repo"));
+        fs::create_dir_all(&root).unwrap();
+        git(tmp.path(), &["init", "-q", "--bare", "origin.git"]);
+        git(&root, &["init", "-q"]);
+        write(root.join("f"), "x");
+        commit_all(&root, "init");
+        let repo = GitRepo::new(&root);
+        assert!(!repo.branch_exists("release/1").unwrap(), "no origin");
+
+        git(&root, &["branch", "release/1"]);
+        assert!(repo.branch_exists("release/1").unwrap(), "local");
+        git(
+            &root,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        git(&root, &["push", "-q", "origin", "release/1:release/2"]);
+        git(&root, &["push", "-q", "origin", "release/1:x/release/3"]);
+        assert!(repo.branch_exists("release/2").unwrap(), "only on origin");
+        assert!(!repo.branch_exists("release/3").unwrap(), "a longer name");
     }
 }

@@ -180,6 +180,13 @@ pub trait Adapter {
     /// Registry check: is `version` of `pkg` already published? Used to make publish idempotent.
     fn is_published(&self, pkg: &Pkg, version: &str) -> Result<bool>;
 
+    /// Whether the release tag itself is how [`is_published`](Adapter::is_published) knows a version
+    /// shipped, there being no registry to ask. `publish` then has to write the tag straight after
+    /// publishing instead of holding a shared one back until its other packages are out.
+    fn release_tag_marks_published(&self) -> bool {
+        false
+    }
+
     /// Publish `pkg`. `staged_assets` points at a prebuilt-artifact directory if the workflow
     /// staged binaries for this package, otherwise `None` (registry-only publish).
     fn publish(&self, pkg: &Pkg, staged_assets: Option<&Path>) -> Result<()>;

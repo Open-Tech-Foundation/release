@@ -21,8 +21,10 @@ use serde_json::Value;
 use toml_edit::{value, DocumentMut, Item};
 
 use otf_release_core::adapter::{Adapter, Bump, DepKind, Pkg};
+use otf_release_core::config::format_tag;
 
 use crate::command::{CommandRunner, SystemRunner};
+use crate::npm::manifest::Manifest;
 
 /// One generic project, as configured in `release.toml`.
 #[derive(Debug, Clone)]
@@ -34,6 +36,9 @@ pub struct GenericPkg {
     pub version_field: String,
     /// Optional shell command that publishes to the registry.
     pub publish: Option<String>,
+    /// The package's configured tag format. The release tag is the only record that a version
+    /// shipped, so it has to be looked up under the name `publish` writes it.
+    pub tag_format: String,
 }
 
 /// A registry-less / config-driven adapter for unsupported ecosystems.
@@ -187,30 +192,20 @@ fn read_json_version(path: &Path, text: &str, field: &str) -> Result<String> {
 }
 
 fn write_json_version(path: &Path, text: &str, field: &str, new: &str) -> Result<String> {
+    // Edited by its path through the document and in place: matching the key as text would write to
+    // the first `version` in the file, whichever object it belongs to, and re-serializing would
+    // reorder and reindent everything else.
     let path_parts = field_path(field);
-    if path_parts.len() == 1 {
-        return write_text_version(path, text, field, new);
+    let mut manifest = Manifest::new(path.to_path_buf(), text.to_string());
+    if manifest.get_string(&path_parts).is_none() {
+        bail!(
+            "{}: no string JSON field `{}` to bump",
+            path.display(),
+            field
+        );
     }
-
-    let mut json: Value =
-        serde_json::from_str(text).with_context(|| format!("parsing JSON {}", path.display()))?;
-    let mut current = &mut json;
-    for key in &path_parts[..path_parts.len() - 1] {
-        current = current.get_mut(*key).ok_or_else(|| {
-            anyhow::anyhow!("{}: could not find JSON object `{}`", path.display(), key)
-        })?;
-    }
-    let leaf = path_parts.last().unwrap();
-    let Some(slot) = current.get_mut(*leaf) else {
-        bail!("{}: no JSON field `{}` to bump", path.display(), field);
-    };
-    if !slot.is_string() {
-        bail!("{}: JSON field `{}` is not a string", path.display(), field);
-    }
-    *slot = Value::String(new.to_string());
-    serde_json::to_string_pretty(&json)
-        .map(|s| format!("{s}\n"))
-        .with_context(|| format!("serializing JSON {}", path.display()))
+    manifest.set_string(&path_parts, new)?;
+    Ok(manifest.content().to_string())
 }
 
 fn read_toml_version(path: &Path, text: &str, field: &str) -> Result<String> {
@@ -396,10 +391,14 @@ impl Adapter for GenericAdapter {
         Bump::Patch
     }
 
+    fn release_tag_marks_published(&self) -> bool {
+        true
+    }
+
     fn is_published(&self, pkg: &Pkg, version: &str) -> Result<bool> {
         // No generic registry API exists, so use the tag created after a successful publish as
         // the resumability marker.
-        let tag = format!("{}@{}", pkg.name, version);
+        let tag = format_tag(&self.config_for(&pkg.name)?.tag_format, &pkg.name, version)?;
         let out = Command::new("git")
             .args(["tag", "--list", &tag])
             .current_dir(&self.root)
@@ -480,6 +479,7 @@ mod tests {
             manifest: manifest.into(),
             version_field: "version".into(),
             publish: publish.map(|s| s.into()),
+            tag_format: "{name}@{version}".into(),
         }
     }
 
@@ -489,6 +489,7 @@ mod tests {
             manifest: manifest.into(),
             version_field: field.into(),
             publish: None,
+            tag_format: "{name}@{version}".into(),
         }
     }
 
@@ -735,5 +736,39 @@ mod tests {
             .status()
             .unwrap();
         assert!(a.is_published(&p, "1.0.0").unwrap());
+
+        // Under `v{version}` the tag to look for is `v1.0.0`. Looking for `lib@1.0.0` regardless
+        // never found it, and ran the publish command again for a version that had shipped.
+        let mut cfg = pkg("lib", "deno.json", Some("true"));
+        cfg.tag_format = "v{version}".into();
+        let a = GenericAdapter::new(tmp.path(), vec![cfg]);
+        assert!(!a.is_published(&p, "1.0.0").unwrap());
+        std::process::Command::new("git")
+            .args(["tag", "v1.0.0"])
+            .current_dir(tmp.path())
+            .status()
+            .unwrap();
+        assert!(a.is_published(&p, "1.0.0").unwrap());
+    }
+
+    #[test]
+    fn a_json_bump_touches_only_the_configured_field() {
+        let original = "{\n    \"zeta\": 1,\n    \"engine\": { \"version\": \"9.9.9\" },\n    \"version\": \"1.0.0\",\n    \"app\": { \"version\": \"1.0.0\" }\n}\n";
+        for (field, old, new) in [
+            (
+                "version",
+                "    \"version\": \"1.0.0\",\n",
+                "    \"version\": \"1.1.0\",\n",
+            ),
+            (
+                "app.version",
+                "\"app\": { \"version\": \"1.0.0\" }",
+                "\"app\": { \"version\": \"1.1.0\" }",
+            ),
+        ] {
+            let after = write_json_version(Path::new("m.json"), original, field, "1.1.0").unwrap();
+            assert_eq!(after, original.replace(old, new), "field {field}");
+        }
+        assert!(write_json_version(Path::new("m.json"), original, "zeta", "1.1.0").is_err());
     }
 }

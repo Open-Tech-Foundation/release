@@ -8,6 +8,75 @@ adheres to [Semantic Versioning](https://semver.org/). Work in progress lives un
 
 ## [Unreleased]
 
+## [0.47.0] - 2026-12-22
+
+### Added
+
+- **Trusted publishing to npm and crates.io.** With `trusted = true` under `[publish]`, the workflow
+  publishes with its own identity instead of a stored token. npm plans to end direct publishing with
+  tokens that bypass 2FA on February 28, 2027. The secrets remain as the fallback, used for packages
+  not set up yet and for a first version, which registries do not accept any other way. See
+  [trusted-publishing.md](docs/trusted-publishing.md).
+- **`release doctor --json`** prints the report as JSON, for CI and AI agents, with the same exit code.
+- **`release trust` sets up trusted publishing for every package in one run.** It turns the setting
+  on, regenerates the workflow, and registers it with npm and crates.io, asking for 2FA once. npm
+  deletes a setup that is not used within 2 days, so npm packages with nothing to publish are left for
+  their next release. Running it again skips what is done. `doctor` lists the packages still on
+  tokens, and reports a workflow without the needed permission and npm packages with no `repository`
+  field.
+
+### Fixed
+
+- **Cargo dependencies under `[target.<cfg>]` and renamed ones are followed.** Only the three
+  top-level tables were read, and only by key, so a sibling declared in
+  `[target.'cfg(unix)'.dependencies]` or as `core = { package = "acme-core", path = "…" }` was not
+  an internal dependency at all: its dependent was not released with it, could be published ahead of
+  it, and kept a stale requirement. A rename with no `path` is still treated as an external crate.
+- **A bumped Cargo requirement keeps its operator and precision.** Every requirement was replaced
+  with the bare version, so an exact pin `=1.0.0` became `1.1.0`, which allows any later 1.x. It is
+  now `=1.1.0`, and `1.0` becomes `1.1`. A trailing comment on the line survives too.
+- **A `version` run that fails is undone.** A failed lockfile refresh, `post_version` hook or commit
+  left the repo on the release branch with half-applied edits. They are now discarded and the
+  original branch checked out. Cancelling at the review also removes files the run created, which
+  it used to leave behind. A failed push keeps the release commit and says how to push it.
+- **`doctor` no longer reports problems that are not there.** A lockstep crate with no `[[package]]`
+  block set off two false tag collisions. A missing block was always an error, though a package that
+  needs no build publishes without one; it is now an error only when the package would ship unbuilt
+  or not at all. `[discovery] npm` entries such as `./packages/*`, `packages/a/` and `!packages/b`
+  were said to match nothing. Lockstep groups were warned about a shared legacy tag format, and
+  packages that are never released about empty `ignore_paths`. A package that a `prepack`, `prepare`
+  or `prepublishOnly` hook builds was said to be published unbuilt. A package kept unreleased on
+  purpose failed the audit over a missing block or build command, though `publish` holds it back; that
+  is now a suggestion until its first release.
+- **`doctor` no longer calls a broken setup healthy.** It now warns when no workflow runs `publish`
+  or `github-release` (`missing-workflow`), and when `release.toml` has a key nothing reads
+  (`unknown-setting`), such as a misspelled `attest`.
+- **A tag shared by several packages is written after the last one is published.** It was written
+  after the first, and `check` reads an existing tag as "released". If a later package failed, only
+  re-running the failed jobs could ship it: any new run reported nothing to release.
+- **A generic package is not published twice.** Its adapter always looked for the tag
+  `name@version`, so under `v{version}` or any other `tag_format` it never saw that a version had
+  shipped, and ran the publish command again.
+- **Bumping a generic JSON manifest changes only the version.** A `version` field could rewrite the
+  first `version` in the file, whichever object it sat in, and a nested field such as `app.version`
+  sorted and reindented the whole file.
+- **`[workspace] exclude` is honoured in Cargo workspaces.** Excluded crates under a `members` glob
+  were offered for release.
+- **`release version` no longer offers `0.0.0` as a first release.** `0.0.0` means no version was
+  chosen yet, but a never-released package at `0.0.0` was offered "as-is", and picking that would
+  have published `0.0.0`. It is now offered under Major, Minor and Patch (`0.0.0 -> 0.1.0`), and a
+  bumped dependency no longer pulls such a package into a release. `publish` refuses `0.0.0` too, and
+  `doctor` reports a `0.0.0` release that was already cut (`placeholder-release`).
+- **A package is no longer told that another package's old tags are its own.** With `v{version}`
+  declared as one package's `legacy_tag_formats`, its never-released siblings were warned that their
+  history was hidden, and following that advice would have given them the wrong history.
+- **`rc.10` counts as later than `rc.9`.** Tags of one version's prereleases were compared as text,
+  so the last release of a package could be read as an older one.
+- **A second release on the same day gets its own branch.** It reused `release/<date>`: the push was
+  rejected while the first PR was open, and a release commit that had failed to push was discarded.
+  The next one is now `release/<date>-2`.
+- **`self-update` fails when the installer cannot be downloaded.** It reported a successful update.
+
 ## [0.46.0] - 2026-12-17
 
 ### Fixed
