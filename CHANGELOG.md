@@ -8,6 +8,8 @@ adheres to [Semantic Versioning](https://semver.org/). Work in progress lives un
 
 ## [Unreleased]
 
+## [0.47.0] - 2026-12-22
+
 ### Added
 
 - **Trusted publishing to npm and crates.io.** With `trusted = true` under `[publish]`, the workflow
