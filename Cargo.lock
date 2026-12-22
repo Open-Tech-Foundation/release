@@ -1252,6 +1252,7 @@ dependencies = [
  "anyhow",
  "glob",
  "otf-release-core",
+ "semver",
  "serde_json",
  "tempfile",
  "toml_edit",

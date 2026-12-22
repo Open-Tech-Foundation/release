@@ -8,6 +8,17 @@ adheres to [Semantic Versioning](https://semver.org/). Work in progress lives un
 
 ## [Unreleased]
 
+### Fixed
+
+- **Cargo dependencies under `[target.<cfg>]` and renamed ones are followed.** Only the three
+  top-level tables were read, and only by key, so a sibling declared in
+  `[target.'cfg(unix)'.dependencies]` or as `core = { package = "acme-core", path = "…" }` was not
+  an internal dependency at all: its dependent was not released with it, could be published ahead of
+  it, and kept a stale requirement. A rename with no `path` is still treated as an external crate.
+- **A bumped Cargo requirement keeps its operator and precision.** Every requirement was replaced
+  with the bare version, so an exact pin `=1.0.0` became `1.1.0`, which allows any later 1.x. It is
+  now `=1.1.0`, and `1.0` becomes `1.1`. A trailing comment on the line survives too.
+
 ## [0.46.0] - 2026-12-17
 
 ### Fixed
