@@ -113,6 +113,12 @@ manifest may legitimately run ahead of its last tag, and a tag must never pull a
 
 - No release commit is created and nothing is pushed before the final diff confirmation.
 - If the user cancels at the final confirmation, generated release changes are discarded.
+- If a step fails before the release commit exists (a manifest write, the lockfile refresh, a
+  `post_version` hook, a git commit hook), the edits are undone and the original branch is checked
+  out again. An empty local `release/<date>` branch may remain; the next run reuses it. What a hook
+  did outside the git tree, or to ignored files, is not undone, and neither is a run killed by
+  Ctrl+C.
+- If the push fails, the reviewed release commit is kept and the error says how to push it.
 - Private apps: ranges updated, **never** bumped or published.
 - Packages listed in `skip_publish` are treated like private apps by the release tool even if their
   manifest is publishable.

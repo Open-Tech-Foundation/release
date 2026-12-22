@@ -18,6 +18,10 @@ adheres to [Semantic Versioning](https://semver.org/). Work in progress lives un
 - **A bumped Cargo requirement keeps its operator and precision.** Every requirement was replaced
   with the bare version, so an exact pin `=1.0.0` became `1.1.0`, which allows any later 1.x. It is
   now `=1.1.0`, and `1.0` becomes `1.1`. A trailing comment on the line survives too.
+- **A `version` run that fails is undone.** A failed lockfile refresh, `post_version` hook or commit
+  left the repo on the release branch with half-applied edits. They are now discarded and the
+  original branch checked out. Cancelling at the review also removes files the run created, which
+  it used to leave behind. A failed push keeps the release commit and says how to push it.
 
 ## [0.46.0] - 2026-12-17
 

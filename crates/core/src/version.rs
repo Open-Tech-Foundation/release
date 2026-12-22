@@ -438,91 +438,119 @@ pub fn orchestrate_many(
         release_branch
     };
 
-    // 8. Apply: versions, then internal ranges, then changelogs, then lockfiles.
-    for (idx, ctx) in adapter_packages.iter().enumerate() {
-        for name in adapter_bumps[idx].keys() {
+    // Everything up to the commit is undone if a step fails, so a broken lockfile refresh, hook or
+    // commit leaves the repo where the run found it rather than half-bumped on a release branch.
+    let applied = (|| -> Result<Option<String>> {
+        // 8. Apply: versions, then internal ranges, then changelogs, then lockfiles.
+        for (idx, ctx) in adapter_packages.iter().enumerate() {
+            for name in adapter_bumps[idx].keys() {
+                let new_ver = &new_versions[name];
+                ctx.adapter.write_version(by_name[name.as_str()], new_ver)?;
+            }
+        }
+        for (idx, consumer, dep) in &apply_ranges {
+            let ctx = &adapter_packages[*idx];
+            ctx.adapter
+                .update_dep_range(by_name[consumer.as_str()], dep, &new_versions[dep])?;
+        }
+        // Several packages can map to a single CHANGELOG.md — cargo lockstep crates and generic
+        // packages share the root file. Each rewrite moves `[Unreleased]` into a dated section, so
+        // writing the same file twice would garble it (the second pass operates on the freshly
+        // emptied `[Unreleased]`). Write each changelog exactly once. Names are visited in sorted
+        // order so the package that "owns" a shared file is deterministic.
+        let mut changelog_names: Vec<&String> = new_versions.keys().collect();
+        changelog_names.sort();
+        let mut written_changelogs: HashSet<&Path> = HashSet::new();
+        for name in changelog_names {
+            let pkg = by_name[name.as_str()];
+            if !written_changelogs.insert(pkg.changelog_path.as_path()) {
+                continue; // already rewritten via another package sharing this file
+            }
             let new_ver = &new_versions[name];
-            ctx.adapter.write_version(by_name[name.as_str()], new_ver)?;
-        }
-    }
-    for (idx, consumer, dep) in &apply_ranges {
-        let ctx = &adapter_packages[*idx];
-        ctx.adapter
-            .update_dep_range(by_name[consumer.as_str()], dep, &new_versions[dep])?;
-    }
-    // Several packages can map to a single CHANGELOG.md — cargo lockstep crates and generic
-    // packages share the root file. Each rewrite moves `[Unreleased]` into a dated section, so
-    // writing the same file twice would garble it (the second pass operates on the freshly
-    // emptied `[Unreleased]`). Write each changelog exactly once. Names are visited in sorted
-    // order so the package that "owns" a shared file is deterministic.
-    let mut changelog_names: Vec<&String> = new_versions.keys().collect();
-    changelog_names.sort();
-    let mut written_changelogs: HashSet<&Path> = HashSet::new();
-    for name in changelog_names {
-        let pkg = by_name[name.as_str()];
-        if !written_changelogs.insert(pkg.changelog_path.as_path()) {
-            continue; // already rewritten via another package sharing this file
-        }
-        let new_ver = &new_versions[name];
-        if is_generated {
-            let gen = generated_notes
-                .get(name.as_str())
-                .cloned()
-                .unwrap_or_default();
-            crate::changelog::prepend_generated(&pkg.changelog_path, new_ver, today, &gen)?;
-        } else {
-            // Auto-bumped-only packages (empty [Unreleased]) get the stub.
-            changelog::release_unreleased(
-                &pkg.changelog_path,
-                new_ver,
-                today,
-                empties[name.as_str()],
-            )
-            .with_context(|| {
-                format!(
-                    "releasing changelog for {name} at {}",
-                    pkg.changelog_path.display()
+            if is_generated {
+                let gen = generated_notes
+                    .get(name.as_str())
+                    .cloned()
+                    .unwrap_or_default();
+                crate::changelog::prepend_generated(&pkg.changelog_path, new_ver, today, &gen)?;
+            } else {
+                // Auto-bumped-only packages (empty [Unreleased]) get the stub.
+                changelog::release_unreleased(
+                    &pkg.changelog_path,
+                    new_ver,
+                    today,
+                    empties[name.as_str()],
                 )
-            })?;
+                .with_context(|| {
+                    format!(
+                        "releasing changelog for {name} at {}",
+                        pkg.changelog_path.display()
+                    )
+                })?;
+            }
         }
-    }
-    for (idx, ctx) in adapter_packages.iter().enumerate() {
-        if !adapter_bumps[idx].is_empty() {
-            ctx.adapter.update_lockfile(root)?;
+        for (idx, ctx) in adapter_packages.iter().enumerate() {
+            if !adapter_bumps[idx].is_empty() {
+                ctx.adapter.update_lockfile(root)?;
+            }
         }
-    }
 
-    if !config.hooks.post_version.is_empty() {
-        hook_runner.run_hooks(root, &config.hooks.post_version)?;
-    }
-
-    // 9. Final review: show the actual files and diff produced by the release edits. On cancel,
-    // discard only the generated release-branch changes and return to the original branch.
-    let mut titles: Vec<String> = selected
-        .keys()
-        .map(|n| format!("{n}@{}", new_versions[n]))
-        .collect();
-    titles.sort();
-    let commit_title = format!("{}{}", crate::git::RELEASE_COMMIT_PREFIX, titles.join(", "));
-    if !prompt.confirm(
-        &plan,
-        &git.diff_stat()?,
-        opts.skip_pr,
-        &release_branch,
-        &commit_title,
-    )? {
-        git.reset_hard()?;
-        if !in_place {
-            git.checkout_branch(&branch)?;
+        if !config.hooks.post_version.is_empty() {
+            hook_runner.run_hooks(root, &config.hooks.post_version)?;
         }
-        ui::info("Cancelled. Generated release changes were discarded.");
-        return Ok(());
-    }
 
-    // 10. Commit, push, open the PR.
-    git.add_all()?;
-    git.commit(&commit_title)?;
-    git.push_branch(&release_branch)?;
+        // 9. Final review: show the actual files and diff produced by the release edits. On cancel,
+        // discard only the generated release-branch changes and return to the original branch.
+        let mut titles: Vec<String> = selected
+            .keys()
+            .map(|n| format!("{n}@{}", new_versions[n]))
+            .collect();
+        titles.sort();
+        let commit_title = format!("{}{}", crate::git::RELEASE_COMMIT_PREFIX, titles.join(", "));
+        if !prompt.confirm(
+            &plan,
+            &git.diff_stat()?,
+            opts.skip_pr,
+            &release_branch,
+            &commit_title,
+        )? {
+            return Ok(None);
+        }
+
+        // 10. Commit, push, open the PR.
+        git.add_all()?;
+        git.commit(&commit_title)?;
+        Ok(Some(commit_title))
+    })();
+
+    let commit_title = match applied {
+        Ok(Some(title)) => title,
+        Ok(None) => {
+            discard_release_edits(git, &branch, in_place)?;
+            ui::info("Cancelled. Generated release changes were discarded.");
+            return Ok(());
+        }
+        Err(err) => {
+            return Err(match discard_release_edits(git, &branch, in_place) {
+                Ok(()) => err.context(format!(
+                    "release failed and was undone: `{branch}` is as it was, nothing was committed"
+                )),
+                Err(undo) => err.context(format!(
+                    "release failed, and undoing it failed too ({undo:#}); discard the leftover \
+                     edits with `git add -A && git reset --hard && git checkout {branch}`"
+                )),
+            });
+        }
+    };
+
+    // From here on the release is a reviewed commit. A failed push is usually the network or auth,
+    // so keep the commit and say how to finish instead of throwing the work away.
+    git.push_branch(&release_branch).with_context(|| {
+        format!(
+            "the release is committed on `{release_branch}` but was not pushed; run \
+             `git push -u origin {release_branch}` and open the PR by hand"
+        )
+    })?;
     ui::heading("Release branch ready");
     ui::detail(&format!("commit created: {commit_title}"));
     ui::detail(&format!("branch pushed: origin/{release_branch}"));
@@ -562,6 +590,18 @@ pub fn orchestrate_many(
         ui::detail("deletes only the local release branch, after the pushed PR branch exists");
     }
 
+    Ok(())
+}
+
+/// Throw away uncommitted release edits and return to `branch`. Staging first makes the reset take
+/// new files (a first changelog, a new lockfile) with it; the run only starts from a clean tree, so
+/// they are the release's own.
+fn discard_release_edits(git: &dyn GitOps, branch: &str, in_place: bool) -> Result<()> {
+    git.add_all()?;
+    git.reset_hard()?;
+    if !in_place {
+        git.checkout_branch(branch)?;
+    }
     Ok(())
 }
 
