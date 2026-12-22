@@ -1,4 +1,4 @@
-# Generated from release.toml by `release` · sha256:2028a9265665a1411f10d65cac7bae13364514caff1518dd9dc9e842b0615fdf
+# Generated from release.toml by `release` · sha256:2e1a57c2ca3202b92eb31282ca3c96be6ca12d9fa047e835826fd22770f3757d
 name: Release
 
 on:
@@ -27,8 +27,8 @@ jobs:
       - name: Install release
         shell: bash
         env:
-          OTF_RELEASE_VERSION: v0.32.0
-        run: curl -fsSL https://raw.githubusercontent.com/Open-Tech-Foundation/release/v0.32.0/install.sh | bash
+          OTF_RELEASE_VERSION: v0.46.0
+        run: curl -fsSL https://raw.githubusercontent.com/Open-Tech-Foundation/release/v0.46.0/install.sh | bash
       - name: Expose release command
         shell: bash
         run: |
@@ -53,8 +53,8 @@ jobs:
       - name: Install release
         shell: bash
         env:
-          OTF_RELEASE_VERSION: v0.32.0
-        run: curl -fsSL https://raw.githubusercontent.com/Open-Tech-Foundation/release/v0.32.0/install.sh | bash
+          OTF_RELEASE_VERSION: v0.46.0
+        run: curl -fsSL https://raw.githubusercontent.com/Open-Tech-Foundation/release/v0.46.0/install.sh | bash
       - name: Expose release command
         shell: bash
         run: |
@@ -88,8 +88,8 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         env:
-          OTF_RELEASE_VERSION: v0.32.0
-        run: curl -fsSL https://raw.githubusercontent.com/Open-Tech-Foundation/release/v0.32.0/install.sh | bash
+          OTF_RELEASE_VERSION: v0.46.0
+        run: curl -fsSL https://raw.githubusercontent.com/Open-Tech-Foundation/release/v0.46.0/install.sh | bash
       - name: Expose release command
         if: runner.os != 'Windows'
         shell: bash
@@ -103,8 +103,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         env:
-          OTF_RELEASE_VERSION: v0.32.0
-        run: irm https://raw.githubusercontent.com/Open-Tech-Foundation/release/v0.32.0/install.ps1 | iex
+          OTF_RELEASE_VERSION: v0.46.0
+        run: irm https://raw.githubusercontent.com/Open-Tech-Foundation/release/v0.46.0/install.ps1 | iex
       - name: Expose release command
         if: runner.os == 'Windows'
         shell: pwsh
@@ -151,8 +151,8 @@ jobs:
       - name: Install release
         shell: bash
         env:
-          OTF_RELEASE_VERSION: v0.32.0
-        run: curl -fsSL https://raw.githubusercontent.com/Open-Tech-Foundation/release/v0.32.0/install.sh | bash
+          OTF_RELEASE_VERSION: v0.46.0
+        run: curl -fsSL https://raw.githubusercontent.com/Open-Tech-Foundation/release/v0.46.0/install.sh | bash
       - name: Expose release command
         shell: bash
         run: |
