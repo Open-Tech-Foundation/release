@@ -10,7 +10,7 @@ export const metadata = {
   openGraph: {
     siteName: "OTF Release",
     type: "website",
-    image: "/assets/version-preview.png",
+    image: "/assets/og.png",
   },
 };
 

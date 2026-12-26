@@ -10,8 +10,43 @@ export const metadata = {
   titleTemplate: "%s — OTF Release",
   description:
     "Manual-bump, changelog-aware release CLI — single projects and monorepos, including polyglot setups. Humans choose what to release and how much to bump; the tool handles cascades, manifests, changelogs, tags, and publishing.",
-  openGraph: { siteName: "OTF Release", type: "website" },
-  meta: [{ property: "og:locale", content: "en_US" }],
+  openGraph: {
+    siteName: "OTF Release",
+    type: "website",
+    image: "/assets/og.png",
+  },
+  // Share-card extras renderHead doesn't model natively (og:image dimensions).
+  meta: [
+    { property: "og:locale", content: "en_US" },
+    { property: "og:image:width", content: "1200" },
+    { property: "og:image:height", content: "630" },
+    {
+      property: "og:image:alt",
+      content: "OTF Release — manual-bump, changelog-aware release CLI",
+    },
+  ],
+  jsonLd: {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebSite",
+        name: "OTF Release",
+        url: "https://release.opentechf.org",
+        description:
+          "Manual-bump, changelog-aware release CLI — single projects and monorepos, including polyglot setups.",
+      },
+      {
+        "@type": "SoftwareApplication",
+        name: "OTF Release",
+        url: "https://release.opentechf.org",
+        applicationCategory: "DeveloperApplication",
+        operatingSystem: "Linux, macOS, Windows, FreeBSD",
+        license: "https://opensource.org/licenses/MIT",
+        offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+        sameAs: ["https://github.com/Open-Tech-Foundation/release"],
+      },
+    ],
+  },
 };
 
 // Site-wide shell: the afw-docs Navbar + Footer wrap every route (landing,
