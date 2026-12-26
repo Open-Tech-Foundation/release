@@ -54,6 +54,14 @@ const ADAPTERS = [
   { name: "Cargo", href: "/docs/adapters/cargo", text: "Workspaces, concrete and workspace-inherited versions, path-dependency updates." },
   { name: "JSR", href: "/docs/adapters/generic", text: "Native JSR/Deno support via the generic adapter: deno.json / jsr.json, imports ranges." },
   { name: "Generic", href: "/docs/adapters/generic", text: "Bring your own manifest fields and publish command for any other registry." },
+  { name: "PyPI", text: "Python packages — planned adapter.", notYet: true },
+  { name: "Maven", text: "Java artifacts via Maven — planned adapter.", notYet: true },
+  { name: "Go", text: "Go modules — planned adapter.", notYet: true },
+  { name: "Packagist", text: "PHP packages via Composer — planned adapter.", notYet: true },
+  { name: "NuGet", text: ".NET packages — planned adapter.", notYet: true },
+  { name: "RubyGems", text: "Ruby gems — planned adapter.", notYet: true },
+  { name: "Pub.dev", text: "Dart & Flutter packages — planned adapter.", notYet: true },
+  { name: "Hex", text: "Elixir & Gleam packages — planned adapter.", notYet: true },
 ];
 
 const LOCAL_COMMANDS = [
@@ -211,23 +219,38 @@ export default function Home() {
           <code>package.json</code> or <code>Cargo.toml</code> directly.
         </p>
         <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {ADAPTERS.map((a) => (
-            <a
-              key={a.name}
-              href={a.href}
-              className="rounded-xl border border-zinc-200 bg-white p-6 transition-colors hover:border-brand-500 dark:border-zinc-800 dark:bg-zinc-900"
-            >
-              <EcosystemIcon name={a.name} />
-              <h3 className="mt-3 font-semibold text-zinc-900 dark:text-zinc-50">{a.name}</h3>
-              <p className="mt-2 text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">
-                {a.text}
-              </p>
-            </a>
-          ))}
+          {ADAPTERS.map((a) =>
+            a.notYet ? (
+              <div
+                key={a.name}
+                className="rounded-xl border border-dashed border-zinc-300 bg-zinc-50/60 p-6 dark:border-zinc-700 dark:bg-zinc-900/40"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <EcosystemIcon name={a.name} />
+                  <Badge tone="warning" variant="soft" size="sm">
+                    Not yet
+                  </Badge>
+                </div>
+                <h3 className="mt-3 font-semibold text-zinc-700 dark:text-zinc-300">{a.name}</h3>
+                <p className="mt-2 text-sm leading-relaxed text-zinc-500 dark:text-zinc-400">
+                  {a.text}
+                </p>
+              </div>
+            ) : (
+              <a
+                key={a.name}
+                href={a.href}
+                className="rounded-xl border border-zinc-200 bg-white p-6 transition-colors hover:border-brand-500 dark:border-zinc-800 dark:bg-zinc-900"
+              >
+                <EcosystemIcon name={a.name} />
+                <h3 className="mt-3 font-semibold text-zinc-900 dark:text-zinc-50">{a.name}</h3>
+                <p className="mt-2 text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">
+                  {a.text}
+                </p>
+              </a>
+            ),
+          )}
         </div>
-        <p className="mt-8 text-center text-sm text-zinc-500 dark:text-zinc-500">
-          More ecosystems coming soon.
-        </p>
       </Section>
 
       {/* Commands */}

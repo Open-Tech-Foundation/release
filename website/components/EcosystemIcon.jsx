@@ -40,6 +40,22 @@ export default function EcosystemIcon({ name }) {
     <svg {...common} fill="#F7DF1E" className="shrink-0" role="img" aria-label="JSR">
       <path d={JSR_PATH} />
     </svg>
+  ) : name === "PyPI" ? (
+    <img src="/img/brands/pypi.svg" width="30" height="30" className="shrink-0" alt="" aria-hidden="true" />
+  ) : name === "Maven" ? (
+    <img src="/img/brands/maven.svg" width="30" height="30" className="shrink-0" alt="" aria-hidden="true" />
+  ) : name === "Go" ? (
+    <img src="/img/brands/go.svg" width="30" height="30" className="shrink-0" alt="" aria-hidden="true" />
+  ) : name === "Packagist" ? (
+    <img src="/img/brands/packagist.svg" width="30" height="30" className="shrink-0" alt="" aria-hidden="true" />
+  ) : name === "NuGet" ? (
+    <img src="/img/brands/nuget.svg" width="30" height="30" className="shrink-0" alt="" aria-hidden="true" />
+  ) : name === "RubyGems" ? (
+    <img src="/img/brands/rubygems.svg" width="30" height="30" className="shrink-0" alt="" aria-hidden="true" />
+  ) : name === "Pub.dev" ? (
+    <img src="/img/brands/pubdev.svg" width="30" height="30" className="shrink-0" alt="" aria-hidden="true" />
+  ) : name === "Hex" ? (
+    <img src="/img/brands/hex.svg" width="30" height="30" className="shrink-0" alt="" aria-hidden="true" />
   ) : (
     <svg
       {...common}
