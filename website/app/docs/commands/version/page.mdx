@@ -1,0 +1,50 @@
+---
+title: release version
+description: The local release flow — choose bumps, review cascades, and open the release PR. Never publishes, never writes to main.
+---
+
+import { Callout } from "@opentf/afw-docs";
+
+# `release version`
+
+The interactive, local half of a release. It produces a **release PR** — it never publishes
+and never commits to `main`. Merging that PR is what triggers CI to publish.
+
+```sh
+release version              # cut a release
+release version --dry-run    # preview the plan; change nothing
+```
+
+## What happens
+
+1. **Fetch tags**, discover packages across enabled adapters, build the dependency graph.
+2. **[Preflight](/docs/preflight)** runs before any prompt: a package that changed without
+   release notes aborts the whole run, atomically.
+3. **You pick bumps.** Packages with `[Unreleased]` notes are grouped (first releases,
+   major, minor, patch) with select-all shortcuts; each row shows the version it produces.
+   Packages left over are asked about individually — including prerelease packages, which
+   can continue their channel, switch it, or graduate to stable.
+4. **Cascades happen automatically.** Dependents bump by adapter rules (npm peers mirror the
+   bump; regular dependents patch; transitively, taking the strongest bump when several
+   paths lead to one package). The cascade stops at private apps — they get their internal
+   ranges updated so they stay buildable, but are never versioned or published — and it
+   never follows dev-dependency edges.
+5. **Review the plan**: selected bumps, auto-bumped dependents with reasons, internal range
+   updates, and changed files. `--dry-run` stops here.
+6. **Apply on a branch**: version writes, range updates, changelog roll ([Unreleased] →
+   dated section, fresh empty [Unreleased] left behind), lockfile refresh — all in one commit.
+   On `main` that's a new `release/<date>` branch; on a feature branch the release commit
+   lands in place.
+7. **Final diff confirmation**, then commit, push, and open the PR via `gh`. Cancelling
+   discards the generated changes and returns you to your original branch.
+
+<Callout type="note" title="Prerelease lines">
+While a package is mid-prerelease (say `1.0.0-beta.3` in the manifest, last stable `0.13.0`),
+stable bumps compute from the stable tag — a picked "minor" yields `0.14.0` from `0.13.0`,
+shown as `0.13.0 -> 0.14.0 [1.0.0-beta.3 in flight]`. Continuing the channel yields
+`1.0.0-beta.4`; graduating yields `1.0.0`.
+</Callout>
+
+Guarantees: nothing is committed or pushed before the final confirmation; a failure before
+the release commit undoes its edits and restores your branch; an already-open PR on a feature
+branch simply gains the release commit — no second PR.

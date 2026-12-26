@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en" class="scroll-smooth">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>OTF Release — manual-bump, changelog-aware release CLI</title>
+    <!-- Description, canonical, Open Graph, Twitter and JSON-LD are per page:
+         the prerender writes them from each route's `metadata` (site defaults
+         in app/layout.jsx, the homepage's own in app/page.jsx). -->
+    <meta name="theme-color" content="#ff7a00" />
+    <link rel="icon" type="image/svg+xml" href="/img/otf-logo.svg" />
+    <link rel="alternate icon" href="/img/otf-logo.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <!-- Apply the saved/system theme before first paint to avoid a flash
+         (the afw-docs theme keys dark mode off `data-theme` on <html>). -->
+    <script>
+      (function () {
+        try {
+          var t =
+            localStorage.getItem("theme") ||
+            (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+          document.documentElement.setAttribute("data-theme", t);
+        } catch (e) {}
+      })();
+    </script>
+    <link rel="stylesheet" href="./app/global.css" />
+  </head>
+  <body>
+    <div id="app"></div>
+    <!-- Static fallback for clients that don't execute JavaScript. -->
+    <noscript>
+      <main style="max-width: 44rem; margin: 0 auto; padding: 2.5rem 1.25rem; font-family: system-ui, sans-serif; line-height: 1.6;">
+        <h1>OTF Release</h1>
+        <p>
+          <code>release</code> is a single Rust binary that helps a repo move from curated
+          release notes to a release PR, then to CI-driven publishing. Humans choose what
+          to release and how much to bump; the tool handles dependency cascades, manifest
+          edits, changelog updates, tags, publishing order, and generated release workflows.
+        </p>
+        <h2>Install</h2>
+        <pre>curl -fsSL https://release.opentechf.org/install.sh | bash</pre>
+        <h2>Documentation</h2>
+        <ul>
+          <li><a href="/docs">Overview</a> — what <code>release</code> is and how its pieces fit together.</li>
+          <li><a href="/docs/installation">Installation</a> — install the CLI and verify what you downloaded.</li>
+          <li><a href="/docs/commands/init">release init</a> — set up a repo.</li>
+          <li><a href="/docs/commands/version">release version</a> — cut a release locally.</li>
+          <li><a href="/docs/configuration">release.toml</a> — the configuration schema.</li>
+          <li><a href="/docs/adapters/overview">Adapters</a> — npm, Cargo, JSR, and generic.</li>
+        </ul>
+        <h2>Source</h2>
+        <ul>
+          <li><a href="https://github.com/Open-Tech-Foundation/release">GitHub repository</a> — source, issues, and releases.</li>
+        </ul>
+      </main>
+    </noscript>
+    <script type="module" src="./entry.js"></script>
+  </body>
+</html>

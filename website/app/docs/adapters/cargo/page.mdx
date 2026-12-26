@@ -1,0 +1,76 @@
+---
+title: Cargo adapter
+description: Workspace discovery, lockstep versioning, path-dependency pins, and binary distribution without crates.io.
+---
+
+# Cargo adapter
+
+The Rust backend. Mirrors the npm adapter's shape over `Cargo.toml`, using format-preserving
+TOML edits (comments, key order, and spacing survive a bump).
+
+## Discovery
+
+Members come from `[workspace] members` globs (plus the root crate when the root manifest
+declares `[package]`), with `[workspace] exclude` honoured the way cargo does it. A repo with
+no root `Cargo.toml` simply declares no crates — an empty result, not an error — so enabling
+`"crates.io"` in a polyglot repo whose root belongs to another ecosystem doesn't take the
+working adapters down.
+
+Dependency edges are kept only when they point at another workspace member, across
+`[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`, and target-specific forms.
+Renamed dependencies (`core = { package = "acme-core", path = … }`) count as the crate they
+name; a rename with no `path` is an external crate even under a sibling's name. **`publish = false`**
+(or an empty `publish = []`) marks a crate private — the Cargo analogue of npm's
+`private: true`.
+
+## Cascades and ranges
+
+Cargo has no peer-dependency concept, so every internal dependent patches:
+
+```
+[dependencies] / [build-dependencies]  → Patch
+[dev-dependencies]                     → range updated, no release
+```
+
+A bare version in Cargo already means `^version`, so new requirements are written plain
+(`1.2.3`). An existing requirement keeps its operator and precision (`=1.0.0` → `=1.1.0`,
+`~1.0` → `~1.1`); a requirement that already admits the new version is left alone
+(`>=1.0, <2.0` stays for `1.5.0`, becomes `2.0.0` for `2.0.0`). A `*` requirement is always
+rewritten — crates.io rejects it. If cargo would refuse the moved requirement, it falls back
+to the plain version rather than producing an unresolvable manifest.
+
+## Publishing
+
+```
+cargo publish -p <name>
+```
+
+crates.io is source-only, so staged binaries are ignored on this path. Before publishing,
+path dependencies gain the concrete `version` key `cargo publish` requires
+(`core = { path = "../core" }` → `core = { path = "../core", version = "1.4.2" }`), and the
+registry check is `cargo info <name>@<version>` (found → skip, not-found → publish).
+
+Internal pins centralized in `[workspace.dependencies]` get the same treatment: an entry with
+both `path` and `version` is bumped in lockstep (external pins without `path` are untouched,
+and members inheriting via `{ workspace = true }` are never given a conflicting key). Skip
+this and the workspace stops resolving entirely. Note this reconciliation lives in the Cargo
+adapter — the [generic adapter](/docs/adapters/generic) does **not** do it.
+
+## Lockstep workspaces
+
+If the workspace declares `[workspace.package] version` and crates inherit it with
+`version.workspace = true`, they version **together**: discovery resolves their version from
+the shared table, their changelog is the single root `CHANGELOG.md`, and bumping any of them
+rewrites the shared version once. A crate with its own concrete `[package] version` opts out
+and bumps independently. (Two publishable inheriting crates bumped differently in one run
+would fight over the shared value — lockstep assumes they move together.)
+
+This is also how `release` releases itself: internal crates are `publish = false`, leaving
+one publishable binary package and a root changelog.
+
+## Binary distribution
+
+For a tool rather than a library, `mode = "build-only"` skips crates.io entirely: CI
+cross-compiles a target matrix and attaches the binaries to a GitHub Release — see
+[`github-release`](/docs/commands/github-release). You can use the Cargo adapter this way
+without publishing anything to crates.io; list library crates in `skip_publish` if needed.

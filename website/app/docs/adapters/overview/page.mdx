@@ -1,0 +1,46 @@
+---
+title: Adapters overview
+description: Ecosystem backends behind one trait — what an adapter owns, and how to write a new one.
+---
+
+# Adapters
+
+An **adapter** is the backend that knows one ecosystem: how its manifests are read and
+written, how version ranges are spelled, how dependents cascade, how the registry is
+checked, and how publishing happens. The core never reads a manifest itself — it only calls
+adapter methods. Implemented today: [npm](/docs/adapters/npm), [Cargo](/docs/adapters/cargo),
+and the config-driven [generic](/docs/adapters/generic) (bring your own commands — e.g. JSR).
+Which adapters are active comes from `adapters` in
+[`release.toml`](/docs/configuration); there's no `--adapter` flag.
+
+## The shape of an adapter
+
+Conceptually, every adapter provides:
+
+- **Discovery** — enumerate the ecosystem's packages in the repo, normalized to a common
+  shape (name, version, manifest and changelog paths, publishable or private, internal
+  dependency edges).
+- **Version + range writes** — set a package's version in its manifest (formatting
+  preserved) and rewrite internal dependency ranges.
+- **Range formatting** — render a version the ecosystem's way (`^1.2.3` for npm, a bare
+  `1.2.3` for Cargo).
+- **The cascade rule** — given a dependency's bump and the edge kind, decide the dependent's
+  bump. This policy lives here, never in shared config: npm peers mirror a bump, Cargo
+  dependents patch.
+- **Registry check + publish** — is this exact version already shipped? (That check is what
+  makes `publish` idempotent.) Then publish — attaching staged binaries when present.
+- **Workspace-link resolution** — swap `workspace:*`-style links for concrete published
+  versions immediately before publishing.
+- **Lockfile refresh** — after version writes, in the same commit, so CI installs don't drift.
+
+Domain types are deliberately minimal: bumps are ordered `Patch < Minor < Major` so a
+cascade can take the strongest bump when several paths reach one package, and dependency
+edges carry a kind (`Dep`, `PeerDep`, `DevDep`) since cascade rules differ per kind.
+
+## Writing a new one
+
+Add a module implementing the trait, encode the ecosystem's cascade policy and publish
+gotchas, and wire it into the CLI. The core doesn't change — that's the point of the split.
+See the [npm adapter](/docs/adapters/npm) as the reference implementation, and the
+[generic adapter](/docs/adapters/generic) if your ecosystem is better described by config
+than by code.

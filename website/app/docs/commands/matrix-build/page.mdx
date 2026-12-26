@@ -1,0 +1,40 @@
+---
+title: release matrix / build
+description: The CI helpers that build one binary per platform — matrix JSON from config, per-target cross-compiled builds, and VM staging.
+---
+
+# `release matrix` and `release build`
+
+Two non-interactive helpers the generated workflow uses to build a **matrix package** — one
+that ships a cross-compiled binary per platform. They exist so the target list lives in
+[`release.toml`](/docs/configuration), never hand-maintained in YAML, and the tool (not
+YAML) owns reconciling the Rust triple, the CI runner, and the staging directory.
+
+```sh
+release matrix --package <name>                          # prints the Actions matrix as JSON
+release build --package <name> --target <os>/<arch>      # builds + stages one target
+```
+
+`matrix` emits every reconciled fact per target (triple, runner, `stage_as`, cross/VM flags).
+`build` runs inside one matrix leg: install the Rust target, set up the cross linker when
+needed, run the package's build command with `{triple}`/`{ext}`/`{bin}` expanded, and stage
+the binary at `.artifacts/<package>/bin/<stage_as>/<bin>[.br]` — the exact path the package's
+installer resolves at install time.
+
+## Building in a VM (`--stage-only`)
+
+Targets like FreeBSD can't cross-compile from Linux and GitHub has no FreeBSD runner, so
+they build **natively inside a VM guest** on the Linux runner. The host then only stages
+the result:
+
+```sh
+release build --package <name> --target freebsd/x86_64 --stage-only
+```
+
+`--stage-only` skips straight to staging a binary an earlier step (VM guest, container, Zig
+cross-compile) already produced. If the artifact is missing, it says so instead of reporting
+a phantom build failure. The generated workflow wires this pairing up automatically.
+
+Each leg uploads its staged tree; the publish job merges them (`merge-multiple`) before
+[`publish`](/docs/commands/publish) packs them — and publish **refuses** a matrix package
+whose binaries weren't staged.

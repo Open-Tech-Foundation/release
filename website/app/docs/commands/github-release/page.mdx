@@ -1,0 +1,62 @@
+---
+title: release github-release
+description: Package staged binaries into OS/arch archives and create the GitHub Release for build-only packages.
+---
+
+import { Callout } from "@opentf/afw-docs";
+
+# `release github-release`
+
+The build-only twin of [`publish`](/docs/commands/publish): where `publish` pushes to a
+registry, `github-release` attaches a package's cross-compiled binaries to a GitHub
+Release. It keeps the generated workflow a thin, stable call — no inline `gh`/`awk`/`jq`.
+
+```sh
+release github-release --package <name> --artifacts-dir .artifacts [--dry-run]
+```
+
+It reads the package's version from its manifest (the same read `check`/`publish` use, so
+the tag can never drift from the version), renders the tag from `tag_format`, skips
+idempotently if a Release already exists for it, builds the body from your
+`github_release_notes` setting (curated changelog, semantic commit list, or GitHub-generated
+— falling back to GitHub's when a curated source is empty), and creates the Release.
+
+## How the assets are packaged
+
+Binaries ship as archives by default — `archive = "auto"` (.zip on Windows, .tar.gz
+elsewhere), stored mode `755` so they extract ready to run:
+
+```toml
+[[package]]
+name = "my-cli"
+mode = "build-only"
+matrix = true
+bin_name = "my-cli"
+archive = "auto"                          # or pin "tar.gz" / "zip"
+checksums = true                          # also attach checksums.txt (SHA-256)
+attest = true                             # sign GitHub build provenance for every asset
+include = ["README.md", "LICENSE"]        # extra files bundled inside each archive
+```
+
+Asset names are `<bin>-<os>-<arch>.tar.gz` (e.g. `my-cli-linux-x86-64.tar.gz`,
+`my-cli-windows-x86-64.zip`). Adjusting `archive`/`include`/`checksums` needs no workflow
+regeneration — the binary reads them from `release.toml`.
+
+## Checksums vs. provenance
+
+| | Answers | Defeats |
+| --- | --- | --- |
+| `checksums = true` | "did this arrive intact?" | truncation, corruption |
+| `attest = true` | "was this really built by you?" | a swapped or compromised asset |
+
+A checksum file on the same release is integrity, not authenticity — whoever can replace
+the binary can replace its checksum. Provenance is signed by GitHub from the workflow's
+identity and can't be forged that way; consumers verify with:
+
+```sh
+gh attestation verify my-cli-linux-x86-64.tar.gz --repo <owner>/<repo>
+```
+
+`attest` is off by default because it widens workflow permissions (`id-token: write`,
+`attestations: write`); `init` proposes enabling it. The signing step runs after the release
+is created, so a signing outage can't block shipping.

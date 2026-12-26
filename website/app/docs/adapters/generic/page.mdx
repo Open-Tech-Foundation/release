@@ -1,0 +1,57 @@
+---
+title: Generic adapter
+description: Bring your own manifest, build, and publish commands — for JSR and any ecosystem without a native adapter.
+---
+
+import { Callout } from "@opentf/afw-docs";
+
+# Generic adapter
+
+The bring-your-own-commands backend, for when an ecosystem has no native adapter (JSR/Deno
+is the common case) or you want custom commands for a project type that has one. You describe
+the package in [`release.toml`](/docs/configuration); the tool still provides versioning, a
+curated changelog, a release PR, and a publish/release workflow scaffold.
+
+```toml
+adapters = ["generic"]
+
+[[package]]
+name = "my-lib"
+adapter = "generic"
+mode = "publish"
+manifest = "deno.json"        # where the version lives (the git-tag source)
+version_field = "version"     # key inside the manifest; dot paths like "app.version" work
+command = "deno task build"   # optional build step
+publish = "npx jsr publish"   # optional; omit ⇒ build-only
+```
+
+How it behaves:
+
+- **Version** is read from your `manifest` (JSON `"version": "x.y.z"` or TOML
+  `version = "x.y.z"`) and bumped in place, formatting preserved. For a root `Cargo.toml`,
+  `version_field = "version"` also maps to `[package].version` or `[workspace.package].version`.
+- **Publish** is your shell command, run by [`publish`](/docs/commands/publish) when set;
+  there's no registry to ask, so "already published" means the rendered git tag exists.
+  Omit it and the package is build-only, shipping artifacts via
+  [`github-release`](/docs/commands/github-release).
+- **No dependency graph or ranges** — those are no-ops. Lockfile refresh is a no-op too,
+  except that versioning a root `Cargo.toml` runs `cargo update --workspace`.
+
+`init` scans the repo for recognized versioned manifests (`Cargo.toml`, `package.json`,
+`deno.json`/`deno.jsonc`/`jsr.json`, `pyproject.toml`, `composer.json`, `gleam.toml`,
+`mix.exs`) and offers them for import, so you rarely type paths by hand; you can also add
+packages manually. A crate inheriting `version.workspace = true` has no literal version and
+is skipped by the scan.
+
+<Callout type="warning" title="Not for a Cargo workspace with internal path dependencies">
+Because there is no range rewriting, a generic package versioning a root `Cargo.toml` would
+bump `[workspace.package] version` but leave `[workspace.dependencies]` pins of internal
+crates at the old version — and the workspace would stop resolving. Use the
+[Cargo adapter](/docs/adapters/cargo) instead (it reconciles those pins; `mode = "build-only"`
+plus `skip_publish` for library crates if you don't want crates.io). The generic adapter is
+the right choice for a Cargo project only with no internal path dependencies.
+</Callout>
+
+In the generated workflow, a generic build job injects no language toolchain (your command
+brings its own), and publish steps your registry needs that can't be inferred carry
+`# edit me` markers.

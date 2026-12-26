@@ -1,0 +1,21 @@
+# The site is its own pnpm project, not a member of any parent workspace:
+# esdev loads plugins only from inside the project root, and a workspace
+# install keeps them outside website/.
+packages:
+  - "."
+
+# wrangler's local runtime and its bundler ship platform binaries; pnpm declines
+# lifecycle scripts until each is named here.
+allowBuilds:
+  esbuild: true
+  workerd: true
+
+minimumReleaseAgeExclude:
+  - '@opentf/afw-cli@1.44.0'
+  - '@opentf/afw-compiler@0.31.0'
+  - '@opentf/afw-docs@0.44.0'
+  - '@opentf/afw@0.45.0'
+  - '@opentf/esdev-plugin-afw@0.16.0'
+  - '@opentf/afw-ui@0.4.0'
+  - '@opentf/afw-ui-theme@0.4.0'
+  - '@opentf/syntax-highlighter@0.5.0'

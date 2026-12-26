@@ -1,0 +1,20 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Cloudflare Workers static-assets deploy for the release docs site.
+  // Only the built site (./dist) is uploaded — NOT the whole folder, so
+  // node_modules (workerd's binary) is never sent to the size cap.
+  // Deployment is manual: `tsr site-build`, then `wrangler deploy` in website/.
+  "name": "release",
+  "compatibility_date": "2026-06-15",
+  "assets": {
+    "directory": "./dist",
+    // Every route is prerendered to <path>/index.html and the sitemap and
+    // canonicals name it without a trailing slash: serve /docs as it is
+    // listed, rather than redirecting it to /docs/.
+    "html_handling": "drop-trailing-slash",
+    // An unknown URL answers 404 with dist/404.html, not a 200 copy of the
+    // homepage that search engines would index as a duplicate.
+    "not_found_handling": "404-page",
+  },
+  "compatibility_flags": ["nodejs_compat"],
+}

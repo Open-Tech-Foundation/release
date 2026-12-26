@@ -1,0 +1,141 @@
+---
+title: release.toml
+description: The committed config file that describes your repo's ecosystems, packages, tags, changelogs, hooks, and build steps.
+---
+
+import { Callout } from "@opentf/afw-docs";
+
+# `release.toml`
+
+Everything `release` knows about your repo lives in one committed file, `release.toml`.
+[`init`](/docs/commands/init) writes it, [`config`](/docs/commands/config) edits it, and
+`version`, `publish`, and the generated workflow all read it. There is no `--adapter` flag —
+the enabled ecosystems are declared here:
+
+```toml
+adapters = ["npm", "crates.io"]   # ecosystems in play: "npm", "crates.io", "generic"
+tag_format = "v{version}"         # how git tags are named; {name} is also available
+```
+
+## Repo-wide settings
+
+| Setting | What it does |
+| --- | --- |
+| `adapters` | Which ecosystems are enabled. Drives discovery and which CI jobs are generated. |
+| `tag_format` | Tag pattern for releases. Must contain `{version}`; add `{name}` when packages release independently (`{name}@{version}`). |
+| `legacy_tag_formats` | Older tag patterns, read only to find release history while migrating schemes. |
+| `changelog_scope` | `"root"` (one shared `CHANGELOG.md`) or `"package"` (each package's own). |
+| `github_release_notes` | Body source for build-only GitHub Releases: `auto-generate`, `curated-changelog`, or `semantic-commits`. |
+| `skip_publish` | Packages that are versioned in lockstep but never pushed to a registry. |
+| `otf_release_version` | Pins which `release` version the generated workflow installs in CI. |
+| `publish.ignore_paths` | Per-package globs (e.g. docs/test churn) that warn instead of blocking preflight when they're all that changed. |
+| `publish.trusted` | Publish via the workflow's identity instead of a stored token. See [trusted publishing](/docs/trusted-publishing). |
+| `secrets.npm` / `secrets.cargo` | Names of the repo secrets used for registry auth (defaults `NPM_TOKEN` / `CARGO_REGISTRY_TOKEN`). |
+
+Lifecycle hooks run shell commands at four moments — handy for linting before a bump or
+notifying after a publish:
+
+```toml
+[hooks]
+pre_version = ["npm run lint"]
+post_version = ["node scripts/sync-version.js"]
+pre_publish = ["npm test"]
+post_publish = ["curl -X POST https://example.com/webhook"]
+```
+
+## Packages
+
+One `[[package]]` block per package the repo releases. `init` writes a block for every
+publishable package it finds — even ones published as-is with no build step, so there is
+always somewhere to scope settings:
+
+```toml
+[[package]]
+name      = "my-cli"
+adapter   = "crates.io"        # which ecosystem owns it
+mode      = "build-only"       # "publish" (registry) or "build-only" (GitHub Release)
+matrix    = true               # build across the targets below
+command   = "cargo build --release --target {triple}"
+artifacts = "target/{triple}/release/{bin}{ext}"
+bin_name  = "my-cli"
+checksums = true               # attach checksums.txt to the GitHub Release
+attest    = true               # sign build provenance for every asset
+```
+
+Key package fields:
+
+- **`mode`** — `publish` sends the package to its registry. `build-only` never touches a
+  registry; its artifacts ship on a GitHub Release instead (this is how `release` itself
+  is distributed).
+- **`command` / `artifacts`** — the build CI runs, and what it stages. For matrix packages
+  the placeholders `{triple}`, `{ext}`, `{bin}`, `{stage_as}`, `{arch}`, `{name}` expand
+  per target.
+- **`archive`** (build-only) — how binaries are packaged: `tar.gz`, `zip`, or `auto`
+  (the default: zip on Windows, tar.gz elsewhere, mode `755` so it extracts ready to run).
+- **`include`** (build-only) — extra files bundled inside each archive, e.g. `README.md`.
+- **`env`** — environment variables for the build, in CI and for a local `release build` alike.
+
+## Build targets
+
+For matrix packages you list one `[[package.targets]]` per platform. Write just the OS and
+architecture and `release` fills in the rest from its built-in registry — the Rust triple,
+the CI runner, and the staging directory (Node's `platform-arch`) are reconciled for you,
+which removes the easiest way to ship a binary no installer can find:
+
+```toml
+[[package.targets]]
+name = "linux"
+arch = "aarch64"
+
+[[package.targets]]
+name = "linux-musl"     # statically linked; runs on any distro, Alpine included
+arch = "x86_64"
+
+[[package.targets]]
+name = "freebsd"        # built natively inside a VM guest — GitHub has no FreeBSD runner
+arch = "x86_64"
+```
+
+## Per-package identity (scoped tags and changelogs)
+
+Repo-wide `tag_format` and `changelog_scope` apply to every package *unless* a package's
+own block overrides them. This matters in polyglot repos: if two packages can release
+independently but both format to `v{version}`, they can produce the **same tag** — and the
+second package's GitHub Release is then silently skipped. Give independently released
+packages their own identity:
+
+```toml
+[[package]]
+name = "@scope/driver"
+adapter = "npm"
+mode = "publish"
+tag_format = "{name}@{version}"
+```
+
+A package can likewise set its own `changelog` path, replacing whatever the scope (and
+adapter) would have chosen. See [changelog format](/docs/changelog-format).
+
+<Callout type="warning" title="One shared tag is a deliberate choice">
+A lockstep group — packages that share one version and one changelog — may intentionally
+share a nameless tag like `v{version}`: one tag, one GitHub Release, created once the last
+package publishes. `release doctor` accepts this when the group really is in lockstep.
+Build-only and generic packages always need a tag of their own.
+</Callout>
+
+## Generic packages
+
+For an ecosystem with no native adapter (JSR/Deno is the common case), enable `generic` and
+describe the package yourself: name the `manifest` holding the version, optionally a
+`version_field`, and an optional `publish` command. See the
+[generic adapter](/docs/adapters/generic).
+
+## Build setup steps
+
+Tooling the CI runner doesn't ship (a task runner, a private toolchain) is provisioned by
+`[[setup]]` steps that run in **every** job before the work. See [build setup](/docs/build-setup).
+
+## Editing
+
+Hand-edit the file, use [`release config`](/docs/commands/config), then run
+[`release upgrade`](/docs/commands/upgrade) to regenerate the workflow from it. Validate any
+state with [`release doctor`](/docs/commands/doctor).

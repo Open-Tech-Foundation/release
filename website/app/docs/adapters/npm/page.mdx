@@ -1,0 +1,86 @@
+---
+title: npm adapter
+description: Workspace discovery, range-preserving edits, cascade rules, and the publish flags that matter.
+---
+
+# npm adapter
+
+The npm backend: discovers workspaces, preserves dependency range operators, resolves
+`workspace:*` at publish time, checks the registry with `npm view`, and publishes each
+package on its own.
+
+## Discovery
+
+Members come from the root `workspaces` globs — or from `pnpm-workspace.yaml`'s `packages`
+when present (pnpm ignores `workspaces`; that file is what actually installs the repo). A
+member counts as a release package only with string `name` **and** `version` fields;
+fixture/benchmark folders without them are skipped and reported. Malformed JSON still
+fails — that's a broken manifest, not a non-package. Negations (`!packages/private-app`)
+exclude directories.
+
+**No root `package.json`?** In a polyglot repo the root may belong to another ecosystem,
+with JS packages as independent projects. Declaring members nowhere is fine — you can list
+them in `release.toml` instead (globs naming package *directories*):
+
+```toml
+[discovery]
+npm = ["packages/*", "types"]
+```
+
+When present, that list *is* the member set and the root manifest is never consulted.
+`init` and `config` build it by scanning and letting you confirm; discovery itself never
+walks the tree at release time (a walk would happily publish a test fixture). In CI such a
+repo has no root workspace to install, so each package installs in its own directory with
+its own lockfile's package manager.
+
+## Cascades and ranges
+
+```
+PeerDep  → mirror the dependency's bump   (a breaking change forces a breaking peer bump)
+Dep      → Patch                          (pick up the new internal range)
+DevDep   → range updated, no release      (dev deps don't ship to your users)
+```
+
+Ranges render as `^x.y.z`. When an internal dependency bumps, consumers' ranges are
+rewritten preserving their operator (`^1.2.3` → `^2.0.0`, `>=1.2.3` → `>=2.0.0`) — but only
+simple ranges. Anything pinned by hand is left exactly as written: `*`, `1.x`, compound
+ranges like `>=1.0.0 <2.0.0`, tarball URLs, `file:` paths, git refs, and `npm:` aliases all
+stay put (the plan marks them "pinned spec, left unchanged"), because the new version isn't
+published yet when ranges are rewritten. Repointing a pin is a manual follow-up or a
+`post_version` hook. Private apps get range updates too, so they keep resolving.
+
+## Publishing
+
+```
+npm publish --access <from publishConfig.access, default public> --no-workspaces [--tag <pre-id>]
+```
+
+Every flag is load-bearing:
+
+- **`--access`** comes from the package's own `publishConfig.access` (default `public`,
+  required for a scoped package's first publish). A hardcoded `public` would override a
+  package that asked to stay restricted — irreversibly.
+- **`--no-workspaces`** — the repo root is a private workspace; without it npm silently
+  skips the package even when run from inside its directory.
+- **`--tag <pre-id>`** for prereleases (`1.2.3-dev.<hash>` → `--tag dev`), so a snapshot
+  never lands on `latest`.
+- Idempotency comes from `npm view <name>@<version>`: found → skip, 404 → publish.
+
+Before publishing, `workspace:*` links are rewritten to the concrete newly published
+versions — npm doesn't do that for you, and consumers can't resolve `workspace:*`.
+
+## Builds
+
+The tool owns releasing; npm owns publishing. A plain npm package's `scripts.build` runs
+**inline in its publish job** (`init` records it automatically), and `init` strips npm's
+`prepublish`/`prepublishOnly`/`prepack`/`prepare` hooks from `package.json` so npm can't
+re-run a build behind the pipeline — move custom pre-publish logic into the build script
+or a `release.toml` hook. Matrix packages (a native binary in an npm package) are the
+exception: binaries stage across runners via [`build`](/docs/commands/matrix-build) into
+`bin/<platform>-<arch>/`, the exact layout the package's installer resolves.
+
+## No `private: true` dance
+
+Unlike the changesets-era workaround (hide asset packages with `private: true`, flip it off
+to publish), asset packages here are normal publishable packages with a binary target.
+Topological order publishes libraries first, the asset package after — one run, no guard.

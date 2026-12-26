@@ -1,0 +1,41 @@
+---
+title: Trusted publishing
+description: Publish to npm and crates.io with the workflow's own identity — no stored registry token.
+---
+
+# Trusted publishing
+
+**Publish without storing a token.** With trusted publishing, the CI workflow proves its
+identity to npm/crates.io (via OIDC) and gets access that lasts for that one publish — safer
+than a long-lived secret, and increasingly required: npm plans to end direct token publishing
+that bypasses 2FA on **28 February 2027**.
+
+## Setting it up
+
+```
+release version   # as usual: bump, changelog, release PR
+release trust     # before merging that PR
+```
+
+[`release trust`](/docs/commands/trust) does the whole repo in one run: it turns on
+`publish.trusted`, regenerates the workflow with `id-token: write`, and registers the
+workflow with npm and crates.io. Commit what it changed into the release PR, then merge.
+It asks for two things: npm's 2FA in the browser (once) and a crates.io token scoped to
+`trusted-publishing` (not stored). Re-running is safe — whatever is already set up is skipped.
+
+One quirk: npm deletes a new trusted-publishing setup unless the package publishes through
+it **within two days**, so `trust` sets up crates immediately but only npm packages that
+have a version waiting to ship. The rest are listed for their next release. If a setup
+expires, remove it in the package's npm settings and run `release trust` again.
+
+## The token stays as a fallback
+
+A package that doesn't exist on the registry yet can't be set up, so its **first** version
+still needs the token secret (`NPM_TOKEN` / `CARGO_REGISTRY_TOKEN`). The workflow keeps
+passing those secrets and uses them only when the registry doesn't accept the workflow's
+identity. Once every package is set up, you can delete the secrets.
+
+Requirements: npm 11.15+ locally, GitHub-hosted runners for npm, a `repository` field naming
+your GitHub repo in each npm `package.json` (trusted publishes always carry provenance, and
+npm rejects mismatches — [`doctor`](/docs/commands/doctor) flags missing ones), and
+`release` 0.47.0+ in CI for crates.io.

@@ -1,0 +1,55 @@
+---
+title: Architecture
+description: How release is put together — a registry-agnostic core, thin ecosystem adapters, and one CLI.
+---
+
+# Architecture
+
+`release` is one static Rust binary with three crates:
+
+| Crate | Role |
+| --- | --- |
+| `core` | Release orchestration: discovery, the dependency graph, cascades, changelogs, preflight, the generated workflow. Knows nothing about any ecosystem. |
+| `adapters` | One backend per ecosystem (npm, Cargo, generic). Knows how manifests are read and written, how ranges look, how the registry is checked, and how publishing works. |
+| `cli` | The `release` binary. Wires the concrete adapters into the core commands. |
+
+## The rules that shape everything
+
+1. **The core never reads a manifest.** It never opens a `package.json` or `Cargo.toml`
+   directly — it only talks to adapters. That separation is enforced by the crate layout:
+   `core` does not depend on the adapters crate at all.
+2. **Adapters own ecosystem policy.** Cascade rules ("does a dependent patch-bump or mirror
+   the bump?") and range syntax (`^1.2.3` vs a bare `1.2.3`) live in the adapter, not in
+   shared configuration.
+3. **One committed config.** `release.toml` records which adapters are enabled and how each
+   package builds. Everything else is read live from disk, git tags, and the registry —
+   nothing else is persisted between runs.
+4. **Humans pick the bumps.** The tool computes consequences; it never guesses a version.
+
+## How a release flows
+
+Locally, `version` runs:
+
+```
+discover → preflight → pick bumps → cascade → review → branch → apply → commit → PR
+```
+
+In CI, `publish` runs:
+
+```
+discover → filter what's unpublished → sort by dependency order → publish → tag
+```
+
+Publishing stops at the first failure and can simply be re-run: already-published versions
+are skipped, so a re-run resumes where the failed one stopped.
+
+## Why it matters to you
+
+- Adding an ecosystem means adding an adapter — no core changes.
+- A polyglot monorepo releases as **one transaction**: you choose bumps once, and every
+  enabled adapter applies its own manifest/range/lockfile edits in the same commit.
+- Because state is re-derived from manifests, tags, and registries on every run, there is
+  no release database to keep in sync.
+
+See [adapters](/docs/adapters/overview) for the trait adapters implement, and
+[configuration](/docs/configuration) for the file everything reads.

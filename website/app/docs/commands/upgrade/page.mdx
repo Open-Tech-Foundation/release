@@ -1,0 +1,27 @@
+---
+title: release upgrade
+description: Regenerate release.yml from release.toml — after upgrading the CLI or editing workflow-baked settings.
+---
+
+# `release upgrade`
+
+Regenerates `.github/workflows/release.yml` from the existing `release.toml`:
+
+```sh
+release upgrade           # regenerate, asking before overwrite
+release upgrade --force   # overwrite without asking (hand edits still listed)
+```
+
+It never edits `release.toml` — only the generated workflow. Run it after upgrading the
+`release` CLI itself (new workflow features ship with new versions) and after
+[`config`](/docs/commands/config) changes that affect generated jobs: tag format, build
+matrix, GitHub Release notes source, trusted publishing, and similar.
+
+If the regenerated file is identical, it says so and stops. If you hand-edited the workflow,
+`upgrade` lists the lines it would discard before asking — the generated file carries a hash
+stamp of what was generated, so edits are detectable ([`doctor`](/docs/commands/doctor)
+flags them as `workflow-hand-edited`). With `--force` it overwrites anyway and the listing
+is the record of what was dropped.
+
+A hand edit usually means `release.toml` can't express something yet. Prefer moving it there
+— hooks, `[[package]]` env, `[[setup]]` steps with job scoping — so regeneration keeps it.

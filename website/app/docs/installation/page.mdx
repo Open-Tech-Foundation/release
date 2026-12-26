@@ -1,0 +1,82 @@
+---
+title: Installation
+description: Install the release CLI — prebuilt, checksum-verified binaries for Linux, macOS, Windows, and FreeBSD, or build from source.
+---
+
+import { Tabs, CodeBlock, Callout } from "@opentf/afw-docs";
+
+export const installTabs = [
+  {
+    label: "Linux / macOS / FreeBSD",
+    content: (
+      <CodeBlock
+        lang="sh"
+        name="Terminal"
+        code="curl -fsSL https://release.opentechf.org/install.sh | bash"
+      />
+    ),
+  },
+  {
+    label: "Windows (PowerShell)",
+    content: (
+      <CodeBlock
+        lang="powershell"
+        name="PowerShell"
+        code="irm https://release.opentechf.org/install.ps1 | iex"
+      />
+    ),
+  },
+  {
+    label: "From source",
+    content: (
+      <CodeBlock
+        lang="sh"
+        name="Terminal"
+        code="cargo install --git https://github.com/Open-Tech-Foundation/release"
+      />
+    ),
+  },
+];
+
+# Installation
+
+<Tabs tabs={installTabs} />
+
+Already installed? Update with `release self-update`. If your older installation
+still uses `otf-release`, run `otf-release self-update` once to install the
+renamed `release` executable.
+
+Prebuilt binaries are published for **Linux** (x86-64, arm64), **macOS** (x86-64,
+arm64), **Windows** (x86-64), and **FreeBSD** (x86-64) — the last built natively
+in a VM, since GitHub hosts no FreeBSD runner. The install scripts pick the
+right asset for your platform and unpack it. To grab a binary by hand, see the
+[latest release](https://github.com/Open-Tech-Foundation/release/releases/latest).
+
+<Callout type="note" title="Verify what you installed">
+Every asset ships with a SHA-256 in `checksums.txt` and a GitHub-signed build
+provenance attestation. The install scripts check the checksum automatically,
+and verify provenance when one is published and the
+[`gh` CLI](https://cli.github.com) is available and authenticated.
+
+A provenance that exists but **fails** to verify aborts the install; being
+unable to check one (no `gh`, or an older release with no attestation) only
+prints a note — set `OTF_RELEASE_REQUIRE_ATTESTATION=1` to make those fatal
+too. To check a download by hand:
+
+```sh
+gh attestation verify release-linux-x86-64.tar.gz --repo Open-Tech-Foundation/release
+```
+
+The attestation is what proves the binary came from this repo's workflow; a
+checksum alone only proves the download wasn't corrupted. Your own releases
+can ship both — see
+[checksums and attest](/docs/commands/github-release#supply-chain-checksums-vs-provenance).
+</Callout>
+
+## Next steps
+
+1. Set up your repo — [`release init`](/docs/commands/init) writes
+   `release.toml` and `.github/workflows/release.yml`.
+2. Read the [configuration reference](/docs/configuration) to tune the schema.
+3. Cut a release — [`release version`](/docs/commands/version) locally, then merge
+   the release PR and let CI publish.

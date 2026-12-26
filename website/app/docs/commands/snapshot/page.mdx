@@ -1,0 +1,37 @@
+---
+title: release snapshot
+description: Experimental hash-stamped CI snapshots — publish a prerelease from any commit without the release flow.
+---
+
+import { Callout } from "@opentf/afw-docs";
+
+# `release snapshot`
+
+<Callout type="warning" title="Experimental">
+Snapshots exist and work, but multi-adapter semantics, generated notes, and the failure
+model still need hardening. See the [roadmap](/docs/roadmap).
+</Callout>
+
+```sh
+release snapshot
+```
+
+For ephemeral CI builds: publishes hash-stamped prereleases like `1.2.3-snapshot.a1b2c3d`
+from the current commit, without the interactive [`version`](/docs/commands/version) flow,
+a release PR, or changelog rewrites. It writes the snapshot versions, updates internal
+ranges, refreshes the lockfile (running your `pre_version`/`post_version` hooks), then
+hands off to the normal [`publish`](/docs/commands/publish) path — except no git tag and no
+GitHub Release are created.
+
+**Why untagged:** a snapshot version matches a repo-wide `v{version}` tag pattern just as a
+real release does. Tagging per commit would shadow real releases in tag history, and a
+failed release could then leave [preflight](/docs/preflight) seeing "nothing to release"
+forever. Nothing is lost — the registry version carries the commit hash.
+
+The tag segment defaults to `snapshot` and is configurable as `snapshot_tag` in
+`release.toml`. Prerelease snapshots publish under their own dist-tag (e.g. `--tag snapshot`),
+never `latest`.
+
+Know the limits: no matrix staging guard, no changelog handling, no dry-run or restore —
+it rewrites manifests in place, so run it on an ephemeral CI runner, not a working tree.
+Wire your own CI job to call it; `init` no longer generates a snapshot workflow.

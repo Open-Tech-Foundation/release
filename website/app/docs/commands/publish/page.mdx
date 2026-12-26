@@ -1,0 +1,41 @@
+---
+title: release publish
+description: Non-interactive CI publishing — dependency order, skips what's already shipped, resumable after failure.
+---
+
+# `release publish`
+
+Runs in CI (triggered by merging the release PR). Stateless, idempotent, and safe to re-run:
+
+```sh
+release publish [--package <name>] [--artifacts-dir <dir>] [--dry-run]
+```
+
+## How it decides what to ship
+
+It re-derives everything from disk, git tags, and the registries — no hand-off manifest:
+
+- Private apps and `skip_publish` packages are never published.
+- A version already on the registry is skipped (this is what makes re-runs resume).
+- `0.0.0` means "no version chosen yet" — skipped with a warning.
+- A package needs a dated `## [version]` changelog section (written by
+  [`version`](/docs/commands/version)) to ship — a hand-edited or fresh merge to `main`
+  isn't a release until it goes through `version`. Snapshots are exempt.
+
+The rest publish in **topological order** (dependencies before dependents; cycles are an
+error, except dev-only ones). Before each publish, workspace links (`workspace:*`) are
+resolved to concrete versions. On success the git tag is written — for a lockstep group
+sharing one tag, once the last member publishes.
+
+## When something fails
+
+Publishing is irreversible, so there is **no rollback** — instead it halts at the first
+failure and a re-run picks up where it stopped. Registry rate limits (429) are waited out
+automatically (crates.io's new-crate drip-feed can add ~an hour to a first release — keep
+the job timeout above that), transient network/5xx errors retry with backoff, and before
+every retry the registry is asked whether the version already landed.
+
+State comes from the disk too: staged binaries are picked up from
+`--artifacts-dir/<package>/` when that directory exists, and a matrix package that should
+have binaries but doesn't is **refused** rather than shipped empty — the invariant that
+replaces the old `private: true` guard.

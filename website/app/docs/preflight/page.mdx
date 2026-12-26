@@ -1,0 +1,41 @@
+---
+title: Preflight gate
+description: The all-or-nothing check that runs before any prompt — no undocumented ships.
+---
+
+# Preflight gate
+
+Before [`version`](/docs/commands/version) asks you anything or writes anything, it runs a
+strict compliance check. The principle is simple: **no undocumented ships.** If a package
+changed since its last release in a release-relevant way, its `[Unreleased]` notes must say
+so — otherwise the whole run aborts, atomically: no branch created, no files written, and
+every violation printed at once.
+
+## How it decides
+
+For each non-private package, preflight looks at commits since the package's last tag
+(matched against `tag_format`, scoped to the package's directory so shared root files like
+lockfiles don't falsely mark it changed):
+
+| Situation | Result |
+| --- | --- |
+| Commits since last tag, `[Unreleased]` empty | **Abort** |
+| Selected for a bump, `[Unreleased]` empty | **Abort** |
+| First release (no tag yet), `[Unreleased]` empty | **Abort** |
+| `[Unreleased]` has notes | OK |
+| Only configured `publish.ignore_paths` changed (docs/tests churn) | Warning, continue |
+| Commits only touched a private app or a `skip_publish` package | OK — no changelog demanded |
+
+Example abort:
+
+```
+release aborted — preflight violations:
+
+  core: 3 commits since v1.2.0 but [Unreleased] is empty
+  cli:  selected for bump but [Unreleased] is empty
+
+no release/* branch created, no files written.
+```
+
+Running the gate first means you never spend time picking bumps only to fail at apply time.
+See [changelog format](/docs/changelog-format) for what a compliant `[Unreleased]` looks like.

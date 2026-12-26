@@ -1,0 +1,28 @@
+---
+title: Roadmap & known gaps
+description: What's experimental, what's planned — snapshot hardening, more ecosystems, more forges.
+---
+
+import { Callout } from "@opentf/afw-docs";
+
+# Roadmap & known gaps
+
+Honest edges of the current implementation:
+
+<Callout type="warning" title="Snapshot is experimental">
+[`release snapshot`](/docs/commands/snapshot) works, but its multi-adapter behavior,
+generated notes, and failure model still need hardening. Keep it experimental until it is
+documented and tested end to end.
+</Callout>
+
+## Planned directions
+
+| Area | Direction |
+| --- | --- |
+| More adapters | PyPI, Maven, Go, and other ecosystems behind the existing `Adapter` trait. |
+| More forges | GitLab, Bitbucket, Gitea, and Codeberg providers — today only GitHub is implemented (the config has a `provider` field ready for them). |
+| Release PR automation | A bot-maintained release PR; today the flow is local `version` → PR. |
+
+Other partial spots today: [`upgrade`](/docs/commands/upgrade) regenerates `release.yml`
+but doesn't yet cover every post-`init` workflow customization story — hand edits to the
+workflow are listed and discarded on regeneration, so express changes in `release.toml`.

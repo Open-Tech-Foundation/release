@@ -1,0 +1,61 @@
+---
+title: release init
+description: Interactive setup — discovers your packages, asks what's needed, and writes release.toml plus the generated CI workflow.
+---
+
+# `release init`
+
+Interactive setup (run it once per repo):
+
+```sh
+release init [--force]   # --force overwrites existing files without prompting
+```
+
+It writes two files: **`release.toml`** (the source of truth everything reads) and
+**`.github/workflows/release.yml`** (generated from it). There is no `--adapter` flag — it asks.
+
+## What it asks, in order
+
+1. **Which ecosystems?** Multi-select from npm, crates.io, generic. A polyglot repo enables several.
+2. **npm packages are auto-configured.** If a package has a `scripts.build`, its build runs
+   inline in its publish job, and npm's pack/publish lifecycle hooks are stripped from
+   `package.json` (with a notice) so npm can't re-run a build behind the pipeline.
+3. **Cargo packages:** you multi-select which ones need built artifacts before publishing.
+   For each: `publish` mode (build, then push to crates.io) or `build-only` (build, then
+   attach binaries to a GitHub Release), matrix or single target, build command, artifacts,
+   and — for build-only — archive format, bundled extra files, and checksums. Target fields
+   (Rust triple, CI runner, staging dir) are filled from the built-in registry; there's
+   nothing to hand-tune.
+4. **`skip_publish`** is offered only when you configured a build-only package alongside other
+   publishable crates — so your library crates aren't pushed to crates.io by a binary repo's
+   first release. Skipped packages are still versioned in lockstep; only the push is suppressed.
+5. **Generic packages** (if enabled) are found by scanning the repo for versioned manifests
+   (`deno.json`, `pyproject.toml`, …) — pick which to import; you supply only the optional
+   build command and publish command.
+6. **Tag format** — suggested from your existing tags when it can detect one; multi-package
+   repos default to a name-scoped pattern to avoid collisions. Detecting a pattern also
+   records it as a legacy format if you choose a different one.
+7. **Changelog scope** — one root `CHANGELOG.md` or per-package files.
+8. **GitHub Release notes** for build-only packages — GitHub-generated, curated changelog, or
+   a semantic commit list.
+
+A typical result:
+
+```toml
+adapters = ["crates.io"]
+changelog_scope = "root"
+
+[[package]]
+name = "my-cli"
+adapter = "crates.io"
+mode = "build-only"
+matrix = true
+command = "cargo build --release --target {triple}"
+artifacts = "target/{triple}/release/{bin}{ext}"
+bin_name = "my-cli"
+checksums = true
+```
+
+After setup, tune anything in [`release config`](/docs/commands/config) and validate with
+[`release doctor`](/docs/commands/doctor). See [configuration](/docs/configuration) for the
+full schema and the [CI workflow](/docs/ci-workflow) for what gets generated.

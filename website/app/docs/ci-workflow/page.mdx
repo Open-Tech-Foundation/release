@@ -1,0 +1,61 @@
+---
+title: CI workflow
+description: The single generated release.yml — how its jobs fit together, why the tooling is pinned, and how build-only packages ship.
+---
+
+# The CI workflow
+
+`release init` generates one workflow, `.github/workflows/release.yml`, from your
+[`release.toml`](/docs/configuration). One workflow, one dependency graph — no separate
+manual-dispatch pipeline and no `private: true` guard hacks. Merging a release PR to `main`
+is the trigger.
+
+## The shape
+
+```
+check-release ─┬─▶ matrix-<pkg> ─▶ build-<pkg> ─┬─▶ publish-<pkg>
+               │                                 └─▶ github-release-<pkg>
+               └─▶ build-<pkg> (single runner, no matrix)
+```
+
+- **`check-release`** runs [`release check`](/docs/commands/check): does this commit
+  actually release anything? Ordinary pushes skip the whole build matrix.
+- **`matrix-<pkg>`** (matrix packages only) emits the build matrix as JSON from
+  `release.toml` — the target list is never hand-maintained in YAML.
+- **`build-<pkg>`** cross-compiles each target on its own runner and stages the binaries.
+  FreeBSD targets build inside a VM guest, since GitHub hosts no FreeBSD runner.
+- **`publish-<pkg>`** publishes one package to its registry, only when its version isn't
+  tagged yet. A catch-all `publish` job handles packages with no build step.
+- **`github-release-<pkg>`** (build-only packages) attaches the staged binaries to a
+  GitHub Release. No registry is involved.
+
+Because jobs are wired with `needs:`, the pipeline is all-or-nothing up front: if any build
+leg fails, nothing publishes. Inside `publish`, packages ship in dependency order.
+
+## Pinned tooling
+
+Every job installs `release` at the exact version that generated the workflow — both the
+installer script and the version it fetches are pinned to that tag. Publishing a new
+`release` version therefore never changes your CI by surprise; your tooling only moves when
+you regenerate the workflow (with [`release upgrade`](/docs/commands/upgrade)) and review
+the diff. You can override the pin with `otf_release_version` in `release.toml` — this repo
+does, since it generates its workflow from an unreleased tree.
+
+## Build-only packages
+
+A `build-only` package ships binaries, not a registry package — the way `release` itself
+is distributed. CI builds the matrix, then
+[`release github-release`](/docs/commands/github-release) packages each binary into an
+OS/arch archive (`<bin>-linux-x86-64.tar.gz`, `.zip` on Windows), optionally adds
+`checksums.txt` and signed provenance, and creates the GitHub Release. Running it again is
+harmless: a release that already exists for the tag is skipped.
+
+## The file is yours
+
+The generated workflow is a starting scaffold you own. `init`/`upgrade` warn before
+overwriting it, and hand edits are listed rather than silently discarded. When you want a
+change CI can express, prefer putting it in `release.toml` (hooks, `[[setup]]` steps,
+per-package env) so regeneration keeps it.
+
+See [init](/docs/commands/init) for how the file is generated and
+[build setup](/docs/build-setup) for provisioning extra tooling in every job.

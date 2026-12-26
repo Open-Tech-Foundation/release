@@ -1,0 +1,22 @@
+---
+title: release self-update
+description: Check GitHub Releases for a newer release CLI and reinstall it through the official installer.
+---
+
+# `release self-update`
+
+```sh
+release self-update
+```
+
+Checks the latest GitHub Release against the running binary. If you're current, it says so;
+otherwise it re-runs the official install script (`install.sh` via curl on macOS/Linux,
+`install.ps1` via `irm` on Windows) — the same path as a first-time install. A failed
+download or script leaves your installed binary untouched.
+
+Note this updates the **binary**, not your repo's workflow. After updating, run
+[`release upgrade`](/docs/commands/upgrade) in repos whose generated workflow you want
+refreshed to the new version's shape.
+
+Older installations named `otf-release`: run `otf-release self-update` once — it installs
+the renamed `release` executable.

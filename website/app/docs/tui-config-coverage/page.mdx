@@ -1,0 +1,44 @@
+---
+title: TUI configuration coverage
+description: Every release.toml field is editable through release config — here's where each one lives in the editor.
+---
+
+# TUI configuration coverage
+
+Every supported `release.toml` field can be edited with
+[`release config`](/docs/commands/config) — no hand-editing required (though the file stays
+plain TOML and hand-editable). Known values (modes, ecosystems, tag patterns, built-in
+targets) are pickers, not text fields.
+
+## Repository settings
+
+| Setting | Where in the editor |
+| --- | --- |
+| `provider`, `default_branch` | Repository |
+| `tag_format`, `legacy_tag_formats`, `snapshot_tag` | Repository |
+| `otf_release_version` | Repository → Tool version |
+| `secrets.npm` / `secrets.cargo`, `publish.trusted` | Registry secrets |
+| `changelog_scope`, `changelog_strategy`, `github_release_notes` | Changelog |
+| `adapters`, `skip_publish`, `discovery.npm` | Ecosystems |
+| `publish.ignore_paths` | Ecosystems, and each package screen |
+| `hooks.*` | Hooks |
+| `setup` | Build setup |
+
+## Per-package settings
+
+| Setting | Where in the editor |
+| --- | --- |
+| `name`, `adapter`, `mode`, `command`, `artifacts` | Package screen |
+| `matrix`, `targets` (triple, runner, stage dir, ext, cross, VM) | Build targets → Target details |
+| `bin_name`, `compress`, `env`, `manifest` | Package screen |
+| `archive`, `include`, `executable`, `checksums`, `attest` | Release assets (build-only packages) |
+| `provenance` | npm packages in publish mode |
+| `tag_format`, `legacy_tag_formats`, `changelog` | Release identity |
+| `version_field`, `publish` | Generic packages |
+| `setup` | Build setup (own list, repo default, or opt-out) |
+
+Values shown in `(parentheses)` are unset — the editor names what will happen instead, so
+`(repo default: v{version})` means the package inherits the repo-wide setting. Invalid
+values (a tag format without `{version}`, a changelog path outside the repo) are rejected
+before saving. After changing anything baked into the workflow, run
+[`release upgrade`](/docs/commands/upgrade).

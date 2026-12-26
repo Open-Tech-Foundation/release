@@ -1,0 +1,41 @@
+---
+title: release trust
+description: Set up trusted publishing for every npm package and crate in the repo, in one interactive run.
+---
+
+# `release trust`
+
+Sets up [trusted publishing](/docs/trusted-publishing) for the whole repo at once — local
+and interactive, since it needs your npm login/2FA and a scoped crates.io token:
+
+```sh
+release trust            # set up everything that can be set up now
+release trust --dry-run  # show the plan, change nothing
+release trust --all      # include npm packages with nothing waiting to publish
+release trust --yes      # skip confirmations
+```
+
+## What it does
+
+1. Finds the repo's npm packages and crates and looks each up on its registry.
+2. Shows one plan:
+
+   | Group | Meaning |
+   | --- | --- |
+   | **Set up now** | Crates that exist, and npm packages whose current version is unpublished. |
+   | **Later** | npm packages with nothing to publish — npm deletes a setup unused for 2 days. |
+   | **First release** | Not on the registry yet; the first version still needs the token secret. |
+
+3. Sets `publish.trusted = true` and regenerates the workflow with `id-token: write` if
+   needed (a hand-edited workflow is shown and asked about; `--yes` leaves it alone).
+4. **npm:** registers the workflow via `npm trust github … --allow-publish` per package —
+   approve the browser prompt once ("skip for the next 5 minutes" covers them all).
+5. **crates.io:** asks for a token carrying only the `trusted-publishing` scope (or reads
+   `CRATES_IO_TRUST_TOKEN`). It is never stored.
+
+Commit what it changed to your release PR, then merge. Already-set-up packages are skipped,
+one package failing doesn't stop the others (failures are listed, exit code non-zero), and
+a package that isn't set up still publishes with its token secret as the fallback.
+
+Requirements: npm 11.15+ on your machine, `origin` on github.com, and a `repository` field
+in each npm `package.json` naming this repo. Run it again whenever packages are added.

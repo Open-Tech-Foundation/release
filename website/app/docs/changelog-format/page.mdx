@@ -1,0 +1,55 @@
+---
+title: Changelog format
+description: Keep a Changelog conventions, root vs per-package scope, and how version rolls Unreleased into a dated release section.
+---
+
+# Changelog format
+
+Release notes follow [Keep a Changelog](https://keepachangelog.com/). Your hand-written
+`[Unreleased]` section is the source of truth for what ships — it is never inferred from
+commits in curated mode.
+
+```markdown
+# Changelog
+
+## [Unreleased]
+
+### Added
+- New `--foo` flag.
+
+### Fixed
+- Crash when the manifest had no `version`.
+
+## [1.2.0] - 2026-05-01
+
+### Added
+- Initial public API.
+```
+
+## Where the notes live
+
+`changelog_scope` in [`release.toml`](/docs/configuration) chooses:
+
+- **`root`** — one root `CHANGELOG.md` for every package. Right for lockstep/product releases.
+- **`package`** — each package's own `CHANGELOG.md`, as discovered by its adapter. In package
+  scope the adapter decides, and the decision follows how the package is versioned: Cargo
+  crates that inherit a shared `[workspace.package] version` move in lockstep and share the
+  **root** changelog, while a crate with its own concrete version gets its own file. npm
+  packages always get their own.
+
+A package block can override both with an explicit `changelog = "path/to/CHANGELOG.md"`.
+
+## What `version` does to it
+
+For each package in the release, the `[Unreleased]` body moves into a new dated section
+(`## [x.y.z] - YYYY-MM-DD`), a fresh empty `[Unreleased]` is left at the top, and a package
+that was bumped only by the cascade (no notes of its own) gets a stub: *Dependency updates.*
+
+That dated section is also what `publish` lifts into a GitHub Release body for the package.
+
+## The discipline preflight enforces
+
+[`preflight`](/docs/preflight) treats the changelog as a compliance gate: a package that
+changed since its last tag but has an empty `[Unreleased]` aborts the release before anything
+is written. Private apps need no changelog. Don't hand-edit dated sections `version` already
+wrote — they are the published record.

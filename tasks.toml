@@ -1,0 +1,38 @@
+# tsr tasks for this repository (workspace root).
+#
+# The `website/` site (release.opentechf.org) is a separate pnpm + AFW project
+# with hand-written docs; these tasks run it from the repo root.
+# See https://tsr.opentechf.org/docs.
+#
+#   tsr site          start the website dev server
+#   tsr site-build    static-build the website to website/dist
+#   tsr site-preview  preview the production build
+#   tsr --list        list all tasks
+#
+# Deployment (Cloudflare) is handled manually — see website/README.md.
+
+[tasks.site-install]
+desc = "Install website dependencies (pnpm, frozen lockfile)"
+dir = "website"
+run = "pnpm install --frozen-lockfile"
+
+[tasks.site]
+desc = "Start the website dev server"
+dir = "website"
+run = "esdev start"
+
+[tasks.site-dev]
+desc = "Start the website dev server (alias of site)"
+dir = "website"
+run = "esdev start"
+
+[tasks.site-build]
+desc = "Static-build the website to website/dist (prerender + search index)"
+dir = "website"
+run = "esdev build --minify"
+
+[tasks.site-preview]
+desc = "Preview the production website build"
+deps = ["site-build"]
+dir = "website"
+run = "esdev preview"

@@ -1,0 +1,48 @@
+---
+title: release config
+description: A full-screen interactive editor for release.toml — every field, with pickers instead of typing.
+---
+
+# `release config`
+
+A full-screen interactive editor for `release.toml` (it needs a terminal; in CI it exits
+with an explanation). Repository settings, each package, each build target, and each setup
+step have their own screen, with the current value on every row:
+
+```
+┌ release.toml · github ─────────────────────────────────────────────────────┐
+│REPOSITORY                                                                  │
+│  Provider                  github                                          │
+│❯ Tag format                v{version}                                      │
+│  Legacy tag formats        (none)                                          │
+│                                                                            │
+│PACKAGES (3)                                                                │
+│  my-lib                    npm · publish                                   │
+│  my-cli                    crates.io · build-only, matrix ×5               │
+│  new-pkg                   [new] in this repo, not in release.toml         │
+└────────────────────────────────────────────────────────────────────────────┘
+│how release tags are named; needs {name} when packages version independently │
+│[↑↓/jk] move  [enter] edit  [q] quit                                        │
+└────────────────────────────────────────────────────────────────────────────┘
+```
+
+Keys: `↑`/`↓` (or `k`/`j`) move, `enter` edits or opens, `space` toggles checklist items,
+`esc` backs out, `q` quits. Edits save immediately; invalid values are rejected before
+anything is written. A value in `(parentheses)` is unset — the editor names the fallback,
+so `(repo default: v{version})` on a package means it inherits.
+
+Settings whose valid values are knowable are **pickers**: tag patterns, ecosystems,
+`skip_publish` checklists, and build targets (picked from what your packages actually build,
+never typed from memory). Enabling an ecosystem adopts every package it discovers into
+`[[package]]` blocks in one pass — existing hand-tuned blocks are never rewritten.
+
+`config` edits only the TOML file. If you changed something baked into the generated
+workflow (tag format, matrix, notes source…), regenerate with:
+
+```sh
+release upgrade --force
+```
+
+For scripting many repos, skip the TUI: `release.toml` is the automation interface — write
+it from a template, then validate with [`doctor`](/docs/commands/doctor).
+See [TUI coverage](/docs/tui-config-coverage) for where every field lives.

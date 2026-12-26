@@ -1,0 +1,27 @@
+---
+title: release check
+description: The CI gate — prints true if this commit releases anything, so ordinary pushes skip the build matrix.
+---
+
+# `release check`
+
+Answers one question for CI: **does this commit release anything?**
+
+```sh
+release check                  # → true / false
+release check --package <name> # → per-package answer
+```
+
+It prints `true` when at least one publishable package has a real version whose tag doesn't
+exist yet *and* whose changelog has the dated section `release version` writes. The
+generated workflow's `check-release` job uses it so a doc fix merged to `main` doesn't spin
+up the cross-platform matrix; the per-package form gates each package's own build/publish
+chain.
+
+The gate deliberately reuses the same primitives as [`publish`](/docs/commands/publish) —
+adapter manifest reads, tag formatting, git tags — so the gate can never drift from what
+would actually ship. Build-only packages count too: their bump must pass the gate or their
+binaries would never build.
+
+One workflow detail: the checkout needs `fetch-depth: 0`, since the tag comparison is
+against local tags a shallow clone doesn't have. The generated workflow does this for you.

@@ -1,0 +1,51 @@
+---
+title: Overview
+description: OTF Release — the manual-bump, changelog-aware release CLI for single projects and polyglot monorepos. Start here.
+---
+
+import { Callout } from "@opentf/afw-docs";
+
+# Overview
+
+`release` takes a repo from curated release notes to a release PR locally, then to
+CI-driven publishing on merge. One static Rust binary; adapters cover npm, Cargo, JSR
+(via generic), and any other manifest you want to version with your own commands. GitHub
+is the forge today.
+
+<Callout type="note" title="The one rule">
+Humans choose what to release and how much to bump. The tool handles the rest —
+dependency cascades, manifest edits, changelog updates, tags, publishing order, and the
+generated release workflow.
+</Callout>
+
+## The shape of a release
+
+1. **Prepare notes** — write your `[Unreleased]` section (or, in generated mode, let
+   commits since the last tag become the notes).
+2. **`release version`** — pick bumps; cascades, ranges, changelogs, and lockfiles update;
+   review the plan; get a release PR. `--dry-run` previews it all.
+3. **Merge the PR** — CI checks, builds (cross-compiled matrix binaries when configured),
+   and publishes to registries and/or a GitHub Release, in dependency order.
+
+Everything the tool knows lives in [`release.toml`](/docs/configuration), written by
+[`release init`](/docs/commands/init) and editable with
+[`release config`](/docs/commands/config).
+
+## Start here
+
+| I want to… | Go to |
+| --- | --- |
+| Install the CLI | [Installation](/docs/installation) |
+| Set up a repo | [init](/docs/commands/init) → [configuration](/docs/configuration) → [CI workflow](/docs/ci-workflow) |
+| Cut a release | [version](/docs/commands/version) |
+| Understand cascades & adapters | [architecture](/docs/architecture) · [adapters](/docs/adapters/overview) |
+| Ship binaries | [matrix / build](/docs/commands/matrix-build) · [github-release](/docs/commands/github-release) |
+| Drop stored tokens | [trusted publishing](/docs/trusted-publishing) · [`release trust`](/docs/commands/trust) |
+| Audit a setup | [`release doctor`](/docs/commands/doctor) |
+| See what's planned | [roadmap](/docs/roadmap) |
+
+Status: commands `init`, `version`, `check`, `publish`, `matrix`, `build`,
+`github-release`, `snapshot` (experimental), `config`, `doctor`, `trust`, `upgrade`, and
+`self-update`; adapters npm, Cargo, JSR (native via generic), and generic. A *package* is
+anything versioned and (usually) published; a *private app* is never versioned but its
+internal ranges still update; a *cascade* is a bump propagating to dependents.

@@ -1,0 +1,53 @@
+---
+title: Build setup
+description: Provision tooling CI doesn't ship — setup steps that run in every generated job, repo-wide or per package.
+---
+
+# Build setup
+
+Some repos build through tooling GitHub's runner doesn't ship and no adapter knows about:
+a task runner, a bundler installed by its own script, a private toolchain. `[[setup]]`
+steps in [`release.toml`](/docs/configuration) install it **in every job, before the work** —
+not via hooks (they run afterward) and not buried in a build `command` (which also runs on
+contributor machines).
+
+```toml
+[[setup]]
+uses = "./.github/actions/setup-tsr"   # a composite action in your repo…
+with = { esdev = "true" }
+
+[[setup]]
+uses = "./.github/actions/setup-esdev" # …or a published one: "owner/repo@v1"
+# run = ["curl -fsSL https://example.com/install.sh | bash"]  # shell lines work too
+```
+
+Each step can use an action (`uses`/`with`), shell commands (`run`), or both. Steps run in
+the order listed. Because they're real steps, `$GITHUB_PATH` exports from a composite action
+reach everything after them, exactly as in a hand-written workflow.
+
+## Scoping a step
+
+Two optional filters narrow where a step runs:
+
+- **`targets`** — only on the given matrix triples (e.g. skip a Linux/macOS-only installer
+  on the Windows leg instead of failing it).
+- **`jobs`** — only in named job kinds (`check-release`, `matrix`, `build`, `publish`,
+  `github-release`). Use this for steps that read `matrix.*`, which only build jobs have.
+
+## Per package: replace, not append
+
+A package's own `[[package.setup]]` list **replaces** the repo-wide list in that package's
+jobs, and `setup = []` opts out entirely. Replacing is deliberate: the usual reason a
+package declares its own list is that it must run *less* than the repo does, and appending
+can't express removal.
+
+Jobs belonging to no package (the release gate, the catch-all publish) always use the
+repo-wide list.
+
+## Checking it
+
+[`release doctor`](/docs/commands/doctor) reports the silent failures: a local action path
+with no `action.yml`, a `targets` triple nothing builds, a step reading `matrix.*` outside a
+build job. Edit the list with [`release config`](/docs/commands/config) → *Build setup*
+(targets are picked from a checklist, not typed), then run
+[`release upgrade`](/docs/commands/upgrade) to regenerate the workflow.

@@ -1,0 +1,53 @@
+---
+title: release doctor
+description: Read-only audit of your release setup — catches the configs that parse, generate, and quietly ship nothing.
+---
+
+# `release doctor`
+
+A read-only audit of your release setup against what the adapters actually discover on disk:
+
+```sh
+release doctor            # report; exits non-zero on errors
+release doctor --strict   # warnings fail too
+release doctor --json     # machine-readable report, same exit code
+```
+
+The failures that hurt most are the ones no single command can see at run time: a
+`release.toml` that parses and generates a green workflow while quietly shipping nothing.
+`doctor` exists to catch those before a release does.
+
+## Severity
+
+| Level | Meaning |
+| --- | --- |
+| **error** | A release will silently ship the wrong thing, or not ship at all. Exits non-zero. |
+| **warning** | Works, but something is off and will bite later. |
+| **suggestion** | A practice worth adopting; nothing is broken. |
+| **info** | Resolved facts — every package, its tag, and how it ships. |
+
+## Highlights
+
+- **Tag collisions** — independently released packages sharing a nameless `tag_format` would
+  format to the same tag, and later packages would silently get no GitHub Release.
+  (Intentional lockstep groups are exempt.)
+- **Missing/stale package blocks** — a package with a build script no job runs, or a block
+  naming a package discovery no longer finds. A package never cut by `version` yet is flagged,
+  since `publish` holds it back until it is.
+- **Empty tarballs** — a package declares a build script (or `files` pointing at `dist/`)
+  but its block has no build `command`, so it would publish unbuilt.
+- **Tool pin** — a workflow pinned to a `release` older than v0.26.0 silently tracks the
+  latest release instead (that installer's pin is inert); an unparseable or merely old pin
+  is warned/suggested.
+- **Workflow drift** — hand-edited or stale `release.yml` (missing jobs for configured
+  packages, outdated generated actions).
+- **Supply chain** — build-only packages without `checksums.txt` or signed provenance.
+- **Setup steps** — local actions with no `action.yml`, target filters that never match,
+  `matrix.*` read outside build jobs.
+- **Publishing identity** — packages still on stored-token publishing (see
+  [`trust`](/docs/commands/trust)), trusted publishing configured but the workflow missing
+  `id-token: write`, npm packages missing the `repository` field trusted publishing requires.
+
+Each finding carries a suggested fix. In CI, `release doctor` works as a gate; `--json`
+emits `{ healthy, errors, warnings, suggestions, findings[] }` with stable `code`/`severity`
+fields for scripts and annotations (match on those; `message`/`fix` are prose).
