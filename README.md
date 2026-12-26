@@ -4,6 +4,10 @@
   <a href="https://release.opentechf.org">Website</a> | <a href="https://release.opentechf.org/docs">Docs</a>
 </p>
 
+<p align="right">
+  <em>An <a href="https://opentechf.org">Open Tech Foundation</a> project</em>
+</p>
+
 > Manual-bump, changelog-aware release CLI — single projects and monorepos, including polyglot setups.
 
 <p align="center">
@@ -300,9 +304,3 @@ flowchart TD
 ## 📄 License
 
 MIT. See [LICENSE](LICENSE).
-
----
-
-<p align="center">
-⚡ Powered by <a href="https://opentechf.org">Open Tech Foundation</a>
-</p>
