@@ -1,5 +1,9 @@
 <h1 align="center">OTF Release</h1>
 
+<p align="center">
+  <a href="https://release.opentechf.org">Website</a> | <a href="https://release.opentechf.org/docs">Docs</a>
+</p>
+
 > Manual-bump, changelog-aware release CLI — single projects and monorepos, including polyglot setups.
 
 <p align="center">
