@@ -148,11 +148,23 @@ export default function Home() {
           </div>
           </div>
           <div>
-            <a href="/docs/commands/version" className="block">
+            <a
+              href="/docs/commands/version"
+              className="block overflow-hidden rounded-2xl border border-zinc-300 bg-white shadow-xl dark:border-zinc-700 dark:bg-zinc-900"
+            >
+              <span className="flex items-center gap-2 border-b border-zinc-200 bg-zinc-50 px-4 py-2.5 dark:border-zinc-800 dark:bg-zinc-900">
+                <span className="h-3 w-3 rounded-full bg-[#ff5f57]" aria-hidden="true" />
+                <span className="h-3 w-3 rounded-full bg-[#febc2e]" aria-hidden="true" />
+                <span className="h-3 w-3 rounded-full bg-[#28c840]" aria-hidden="true" />
+                <span className="flex-1 text-center font-mono text-xs text-zinc-500 dark:text-zinc-400">
+                  release version
+                </span>
+                <span className="w-10" aria-hidden="true" />
+              </span>
               <img
                 src="/assets/version-preview.png"
                 alt="release version — the interactive Release Review: chosen bumps, dependency-rule cascades, dependency-range updates, and changed files, confirmed before the release PR is opened"
-                className="w-full rounded-xl border border-zinc-200 shadow-xl dark:border-zinc-800"
+                className="block w-full"
               />
             </a>
             <p className="mt-3 text-center text-sm text-zinc-500 dark:text-zinc-500">
