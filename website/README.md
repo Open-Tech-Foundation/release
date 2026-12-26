@@ -44,6 +44,12 @@ tsr site-build          # from the repo root
 cd website && wrangler deploy
 ```
 
+For Cloudflare Workers Builds (fresh host), use `scripts/build-site.sh` at the
+repo root — it unshallows the clone (for "last updated" dates), installs the
+pinned pnpm if missing, then does the frozen install and build. Settings:
+root directory `website`, build command `bash ../scripts/build-site.sh`,
+deploy command `npx wrangler deploy`, `SKIP_DEPENDENCY_INSTALL=1`.
+
 `wrangler.jsonc` serves `./dist` with `drop-trailing-slash` (routes are
 prerendered to `<path>/index.html` and named without a trailing slash) and
 `404-page` (unknown URLs answer `dist/404.html`).
